@@ -32,7 +32,9 @@
     'terminess', 'system'];
   var THEMES = ['phosphor', 'bbs', 'terminal', 'hub', 'playa',
     'classic', 'gameboy', 'c64', 'vhs', 'paper', 'midnight',
-    'synthwave', 'studio', 'helm'];
+    'synthwave', 'studio', 'helm', 'lsdj', 'nanoloop', 'renoise',
+    'fasttracker2', 'impulse', 'protracker', 'milky',
+    'famitracker', 'deflemask', 'sunvox']; // catalogue 24, material batch
   // preferred font per theme — the shim compares the legacy font
   // against this to decide whether it was a manual pick.
   var THEME_FONTS = { phosphor: 'gohu', bbs: 'bigblueterm',

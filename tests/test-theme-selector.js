@@ -39,9 +39,9 @@ function check(name, ok, extra) {
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // --- static ---------------------------------------------------------
-check('boot snippet in head, host hardchats, full 14 themes',
+check('boot snippet in head, host hardchats, full 24 themes',
   indexHtml.includes('data-host="hardchats"') &&
-  indexHtml.includes('data-themes="phosphor,bbs,terminal,hub,playa,classic,gameboy,c64,vhs,paper,midnight,synthwave,studio,helm"') &&
+  indexHtml.includes('data-themes="phosphor,bbs,terminal,hub,playa,classic,gameboy,c64,vhs,paper,midnight,synthwave,studio,helm,lsdj,nanoloop,renoise,fasttracker2,impulse,protracker,milky,famitracker,deflemask,sunvox"') &&
   indexHtml.includes('data-default-theme="phosphor"'));
 check('data-font="system" rule present (classic preferred font)',
   styleCss.includes(':root[data-font="system"]'));
@@ -358,11 +358,13 @@ function runBoot(window) {
       JSON.stringify(groups));
     const cards = [...doc.querySelectorAll('.casu-card[data-theme-id]')]
       .map((e) => e.dataset.themeId);
-    check('mount: full 14-theme catalogue offered',
+    check('mount: full 24-theme catalogue offered',
       JSON.stringify([...cards].sort()) ===
-      JSON.stringify(['bbs', 'c64', 'classic', 'gameboy', 'helm',
-        'hub', 'midnight', 'paper', 'phosphor', 'playa', 'studio',
-        'synthwave', 'terminal', 'vhs']),
+      JSON.stringify(['bbs', 'c64', 'classic', 'deflemask',
+        'famitracker', 'fasttracker2', 'gameboy', 'helm', 'hub',
+        'impulse', 'lsdj', 'midnight', 'milky', 'nanoloop',
+        'paper', 'phosphor', 'playa', 'protracker', 'renoise',
+        'studio', 'sunvox', 'synthwave', 'terminal', 'vhs']),
       JSON.stringify(cards));
     const pals = () => [...doc.querySelectorAll('.casu-palette')]
       .map((e) => e.dataset.paletteId);
