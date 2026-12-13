@@ -1,0 +1,1 @@
+{"description":"hardchats — irc, held open while you're away. web ui + kv api for the bouncer daemon, no persistent sockets.","engines":{"node":">=18"},"name":"hardchats","private":true,"scripts":{"test":"node --test tests/router.test.js && for f in tests/test-*.js; do node \"$f\" || exit 1; done"},"version":"1.0.0"}
