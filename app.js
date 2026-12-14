@@ -1850,12 +1850,15 @@ usersToggle.addEventListener('click', () => {
   usersToggle.setAttribute('aria-expanded', String(!collapsed));
 });
 
-// --------------------------------------------------- right-click menu ---
+// ------------------------------------------------------- context menu ---
 // right-click a conversation in the left bar: part a channel, close a
-// privmsg, or copy the name. one shared element, built fresh on every
-// open from the row under the cursor — the same part/close functions
-// the slash commands use, so the two can never drift apart. closes on
-// a click anywhere else, on escape, or on a right-click elsewhere.
+// privmsg, or copy the name. right-click a message: mention or
+// message its author, copy the text. on mobile the same menus open
+// on long-press (oz, dec 13, 2026) — one shared element, built fresh
+// on every open from the row under the cursor/finger, using the same
+// part/close/mention functions everything else uses so they can
+// never drift apart. closes on a click anywhere else, on escape, or
+// on a right-click elsewhere.
 
 function closeCtxMenu() {
   ctxMenu.hidden = true;
@@ -1870,32 +1873,56 @@ function ctxMenuItem(label, onClick) {
   return b;
 }
 
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch {
+    // the clipboard api needs a secure context + permission; the
+    // textarea fallback works everywhere.
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    document.body.appendChild(ta);
+    ta.select();
+    try { document.execCommand('copy'); } catch { /* nothing left to try */ }
+    ta.remove();
+  }
+}
+
+// show the built menu at (x, y), pulled back inside the viewport
+// when the cursor/finger is near the right or bottom edge — at
+// phone width a press in the corner must not push it off screen.
+function placeCtxMenu(x, y) {
+  ctxMenu.hidden = false;
+  const w = ctxMenu.offsetWidth, h = ctxMenu.offsetHeight;
+  ctxMenu.style.left = Math.max(0, Math.min(x, window.innerWidth - w - 4)) + 'px';
+  ctxMenu.style.top = Math.max(0, Math.min(y, window.innerHeight - h - 4)) + 'px';
+}
+
 function openCtxMenu(x, y, conv) {
   const dm = isDm(conv);
   ctxMenu.innerHTML = '';
   ctxMenu.appendChild(ctxMenuItem(dm ? 'close conversation' : 'part ' + conv, () => {
     if (dm) closeConversation(conv); else partChannel(conv);
   }));
-  ctxMenu.appendChild(ctxMenuItem('copy name', async () => {
-    try {
-      await navigator.clipboard.writeText(conv);
-    } catch {
-      // the clipboard api needs a secure context + permission; the
-      // textarea fallback works everywhere.
-      const ta = document.createElement('textarea');
-      ta.value = conv;
-      document.body.appendChild(ta);
-      ta.select();
-      try { document.execCommand('copy'); } catch { /* nothing left to try */ }
-      ta.remove();
-    }
-  }));
-  ctxMenu.hidden = false;
-  // keep it on screen: pull it back inside the viewport when the
-  // cursor is near the right or bottom edge.
-  const w = ctxMenu.offsetWidth, h = ctxMenu.offsetHeight;
-  ctxMenu.style.left = Math.max(0, Math.min(x, window.innerWidth - w - 4)) + 'px';
-  ctxMenu.style.top = Math.max(0, Math.min(y, window.innerHeight - h - 4)) + 'px';
+  ctxMenu.appendChild(ctxMenuItem('copy name', () => copyText(conv)));
+  placeCtxMenu(x, y);
+}
+
+function openMsgCtxMenu(x, y, row) {
+  const nick = row.dataset.nick;
+  ctxMenu.innerHTML = '';
+  // mention is channel-only (setMention guards it too); a dm with
+  // the author is one tap away instead of typing /msg by hand.
+  if (nick && current && !isDm(current)) {
+    ctxMenu.appendChild(ctxMenuItem('mention ' + nick, () => setMention(nick)));
+  }
+  if (nick) {
+    ctxMenu.appendChild(ctxMenuItem('message ' + nick, () => openDm(nick)));
+  }
+  const body = row.querySelector('.body');
+  ctxMenu.appendChild(ctxMenuItem('copy message',
+    () => copyText(body ? body.textContent : row.textContent.trim())));
+  placeCtxMenu(x, y);
 }
 
 channelList.addEventListener('contextmenu', (e) => {
@@ -1904,8 +1931,115 @@ channelList.addEventListener('contextmenu', (e) => {
   if (!conv) return;
   e.preventDefault();
   e.stopPropagation();
+  // android fires contextmenu from the same long-press our timer
+  // already handled; don't rebuild the menu under the finger.
+  if (Date.now() - longPressFiredAt < 800) return;
   openCtxMenu(e.clientX, e.clientY, conv);
 });
+
+logEl.addEventListener('contextmenu', (e) => {
+  const row = e.target.closest('.msg');
+  if (!row) return;
+  e.preventDefault();
+  e.stopPropagation();
+  if (Date.now() - longPressFiredAt < 800) return;
+  openMsgCtxMenu(e.clientX, e.clientY, row);
+});
+
+// --------------------------------------------------------- long-press ---
+// touch/pen hold ~500ms on a conversation or message row opens the
+// context menu at the finger. moving beyond a small threshold (a
+// scroll starting) or lifting early cancels. while the press is
+// armed the row suppresses native text selection / ios callout so
+// the two don't fight; the click that trails the finger lifting is
+// swallowed so it can't dismiss the menu, mention the author, or
+// follow a link under the finger. mouse is gated out — right-click
+// is the desktop path.
+const LONG_PRESS_MS = 500;
+const LONG_PRESS_MOVE_PX = 10;
+let longPressTimer = null;
+let longPressStart = null; // {x, y, el, open}
+let longPressFiredAt = 0;
+let suppressClickUntil = 0;
+
+function cancelLongPress() {
+  if (longPressTimer) clearTimeout(longPressTimer);
+  longPressTimer = null;
+  if (longPressStart) longPressStart.el.classList.remove('lp-arm');
+  longPressStart = null;
+}
+
+function longPressTarget(e) {
+  if (!e.target.closest) return null;
+  if (channelList.contains(e.target)) {
+    const li = e.target.closest('li');
+    if (li && li.dataset.conv) {
+      const conv = li.dataset.conv;
+      return { el: li, open: (x, y) => openCtxMenu(x, y, conv) };
+    }
+    return null;
+  }
+  if (logEl.contains(e.target)) {
+    const row = e.target.closest('.msg');
+    if (row) return { el: row, open: (x, y) => openMsgCtxMenu(x, y, row) };
+  }
+  return null;
+}
+
+function onLongPressDown(e) {
+  if (e.pointerType !== 'touch' && e.pointerType !== 'pen') return;
+  const target = longPressTarget(e);
+  if (!target) return;
+  cancelLongPress();
+  longPressStart = { x: e.clientX, y: e.clientY, ...target };
+  target.el.classList.add('lp-arm');
+  longPressTimer = setTimeout(() => {
+    longPressTimer = null;
+    longPressFiredAt = Date.now();
+    suppressClickUntil = Date.now() + 700;
+    try { if (navigator.vibrate) navigator.vibrate(10); } catch { /* no haptics */ }
+    longPressStart.open(longPressStart.x, longPressStart.y);
+  }, LONG_PRESS_MS);
+}
+
+function onLongPressMove(e) {
+  if (!longPressStart) return;
+  const dx = e.clientX - longPressStart.x;
+  const dy = e.clientY - longPressStart.y;
+  if (dx * dx + dy * dy > LONG_PRESS_MOVE_PX * LONG_PRESS_MOVE_PX) {
+    cancelLongPress();
+  }
+}
+
+for (const surface of [channelList, logEl]) {
+  surface.addEventListener('pointerdown', onLongPressDown);
+  surface.addEventListener('pointermove', onLongPressMove);
+  surface.addEventListener('pointerup', () => {
+    // the trailing click lands immediately after lift; once the
+    // finger is up, only that click needs swallowing — a deliberate
+    // outside tap a beat later should dismiss normally.
+    if (suppressClickUntil) {
+      suppressClickUntil = Math.min(suppressClickUntil, Date.now() + 350);
+    }
+    cancelLongPress();
+  });
+  surface.addEventListener('pointercancel', cancelLongPress);
+  // a scroll that starts without a move we saw still cancels
+  surface.addEventListener('scroll', () => {
+    if (longPressTimer) cancelLongPress();
+  }, { passive: true });
+}
+
+// swallow the click trailing a fired long-press (capture, before
+// the dismiss/mention/link handlers see it). menu items themselves
+// stay clickable.
+document.addEventListener('click', (e) => {
+  if (Date.now() < suppressClickUntil && !ctxMenu.contains(e.target)) {
+    e.preventDefault();
+    e.stopPropagation();
+    suppressClickUntil = 0;
+  }
+}, true);
 
 document.addEventListener('click', (e) => {
   if (!ctxMenu.hidden && !ctxMenu.contains(e.target)) closeCtxMenu();
