@@ -216,7 +216,15 @@ function nickColor(nick) {
   return palette[h % palette.length];
 }
 
-const SYS_TYPES = new Set(['join', 'part', 'quit', 'nick', 'mode', 'kick', 'system']);
+// topic is a system line, not a message: a 332 reply carries the
+// server's name (ircd.chat) where a nick would go, and a TOPIC
+// change describes the channel, not a chat utterance (oz dec 13:
+// right-clicking the topic offered "mention ircd.chat").
+const SYS_TYPES = new Set(['join', 'part', 'quit', 'nick', 'mode', 'kick', 'topic', 'system']);
+// what a real author nick looks like — server names (ircd.chat)
+// contain dots and never match, so rows stored before topic was a
+// system type still don't acquire a fake author.
+const NICK_RE = /^[A-Za-z0-9_\-\[\]\\`^{}|]{1,32}$/;
 
 // ------------------------------------------------- irc formatting --
 // full color everywhere (oz, dec 12, 2026): message bodies carry
@@ -518,7 +526,7 @@ function renderMessage(m) {
   // tappable rows: an inbound chat row carries its author's nick, so a
   // tap can mention them. system lines have no one to address, own
   // rows are you, and mentioning yourself is never useful.
-  if (m.direction !== 'out' && !SYS_TYPES.has(m.type) && m.nick && m.nick !== selfNick) row.dataset.nick = m.nick;
+  if (m.direction !== 'out' && !SYS_TYPES.has(m.type) && m.nick && m.nick !== selfNick && NICK_RE.test(m.nick)) row.dataset.nick = m.nick;
 
   const ts = document.createElement('span');
   ts.className = 'ts';
@@ -1937,8 +1945,19 @@ channelList.addEventListener('contextmenu', (e) => {
   openCtxMenu(e.clientX, e.clientY, conv);
 });
 
+// only a row with a real author gets the message menu. topic and
+// other system lines, command echoes, upload rows, and own rows
+// carry no data-nick, so right-click/long-press on them opens
+// nothing of ours — the browser's native menu is left alone there,
+// same as anywhere else outside a menu surface.
+function msgMenuRow(target) {
+  if (!target.closest) return null;
+  const row = target.closest('.msg');
+  return row && row.dataset.nick ? row : null;
+}
+
 logEl.addEventListener('contextmenu', (e) => {
-  const row = e.target.closest('.msg');
+  const row = msgMenuRow(e.target);
   if (!row) return;
   e.preventDefault();
   e.stopPropagation();
@@ -1980,7 +1999,7 @@ function longPressTarget(e) {
     return null;
   }
   if (logEl.contains(e.target)) {
-    const row = e.target.closest('.msg');
+    const row = msgMenuRow(e.target);
     if (row) return { el: row, open: (x, y) => openMsgCtxMenu(x, y, row) };
   }
   return null;

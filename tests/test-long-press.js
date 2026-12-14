@@ -98,7 +98,13 @@ function pointer(w, type, target, x, y, pointerType) {
   const store = {
     channels: ['#alpha', '#beta'],
     messages: {
-      '#alpha': [msg('#alpha', 'bob', 'hello there'), msg('#alpha', 'carol', 'hi bob')],
+      '#alpha': [msg('#alpha', 'bob', 'hello there'), msg('#alpha', 'carol', 'hi bob'),
+        // channel topic (332: nick is the server) + an old stored row
+        // from before topic was a system type (coerced to 'message')
+        { ...msg('#alpha', 'ircd.chat', 'welcome to alpha'), type: 'topic' },
+        msg('#alpha', 'ircd.chat', 'old stored topic'),
+        { ...msg('#alpha', 'dave', 'joined'), type: 'join' },
+        { ...msg('#alpha', 'oz', 'my own words'), direction: 'out' }],
       '#beta': [msg('#beta', 'bob', 'beta msg')],
     },
   };
@@ -195,6 +201,52 @@ function pointer(w, type, target, x, y, pointerType) {
   check('plain tap message: mention still works',
     doc.getElementById('msgInput').value.startsWith('bob: '),
     'input=' + JSON.stringify(doc.getElementById('msgInput').value));
+
+  // --- non-message rows: no menu, native context menu left alone ---------
+  // oz dec 13: right-clicking the channel topic offered
+  // "mention ircd.chat / message ircd.chat" — the topic line is not
+  // a message from the server. same for system lines and own rows:
+  // only rows with a real author nick get the message menu.
+  const rowByText = (t) => [...doc.querySelectorAll('#log .msg')]
+    .find((r) => r.textContent.includes(t));
+  const rightClick = (row) => {
+    const e = new w.MouseEvent('contextmenu',
+      { bubbles: true, cancelable: true, clientX: 100, clientY: 300 });
+    row.dispatchEvent(e);
+    return e;
+  };
+  for (const [label, text] of [['topic', 'welcome to alpha'],
+                               ['old stored topic', 'old stored topic'],
+                               ['join system line', 'joined'],
+                               ['own message', 'my own words']]) {
+    const row = rowByText(text);
+    const e = row && rightClick(row);
+    check('right-click ' + label + ': no menu, native menu not suppressed',
+      !!row && menu.hidden && !e.defaultPrevented,
+      row ? 'labels=' + menuLabels().join('|') : 'row not rendered');
+    if (!menu.hidden) {
+      doc.body.dispatchEvent(new w.MouseEvent('click', { bubbles: true, cancelable: true }));
+    }
+  }
+  check('topic rows carry no author nick',
+    !rowByText('welcome to alpha').dataset.nick &&
+    !rowByText('old stored topic').dataset.nick);
+  // long-press on the topic: no menu either
+  const topicRow = rowByText('welcome to alpha');
+  pointer(w, 'pointerdown', topicRow, 100, 300);
+  await sleep(650);
+  check('long-press topic: no menu', menu.hidden, menuLabels().join('|'));
+  pointer(w, 'pointerup', topicRow, 100, 300);
+  if (!menu.hidden) {
+    doc.body.dispatchEvent(new w.MouseEvent('click', { bubbles: true, cancelable: true }));
+  }
+  // and a real message row still opens after all that
+  const e2 = rightClick(msgRow());
+  check('right-click message after topic checks: menu still opens',
+    !menu.hidden && e2.defaultPrevented &&
+    menuLabels().join('|') === 'mention bob|message bob|copy message',
+    menuLabels().join('|'));
+  doc.body.dispatchEvent(new w.MouseEvent('click', { bubbles: true, cancelable: true }));
 
   w.close();
   let fail = 0;

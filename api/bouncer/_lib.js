@@ -390,7 +390,10 @@ function normalizeTs(ts) {
 //   quit  -> "quit" / "quit (reason)"
 //   nick  -> "is now known as <new>"   mode -> the mode string, as sent
 //   kick  -> "kicked <victim>" / "kicked <victim> (reason)"
-const SYSTEM_TYPES = new Set(['join', 'part', 'quit', 'nick', 'mode', 'kick', 'system']);
+//   topic -> "topic: <text>" / "topic cleared" — a 332 reply carries
+//   the server's name as nick; without this it was coerced to a
+//   message from "ircd.chat" (oz dec 13, 2026).
+const SYSTEM_TYPES = new Set(['join', 'part', 'quit', 'nick', 'mode', 'kick', 'topic', 'system']);
 function normalizeEvent(ev) {
   if (!ev || typeof ev !== 'object') return null;
   // a channel stays a channel; a bare nick is a privmsg conversation,
@@ -412,7 +415,7 @@ function normalizeEvent(ev) {
   }
   if (!channel) return null;
   const nick = nick0 || 'unknown';
-  const type = ['message', 'action', 'join', 'part', 'quit', 'nick', 'mode', 'kick', 'notice', 'system'].includes(ev.type) ? ev.type : 'message';
+  const type = ['message', 'action', 'join', 'part', 'quit', 'nick', 'mode', 'kick', 'topic', 'notice', 'system'].includes(ev.type) ? ev.type : 'message';
   const direction = ev.direction === 'out' ? 'out' : 'in';
   const ts = normalizeTs(ev.ts);
   const id = typeof ev.id === 'string' && ev.id ? ev.id.slice(0, 64) : newId();
@@ -426,6 +429,7 @@ function normalizeEvent(ev) {
     else if (type === 'nick') text = (target || raw) ? `is now known as ${target || raw}` : 'changed nick';
     else if (type === 'mode') text = raw || 'changed modes';
     else if (type === 'kick') text = target ? (raw ? `kicked ${target} (${raw})` : `kicked ${target}`) : 'kicked someone';
+    else if (type === 'topic') text = raw ? `topic: ${raw}` : 'topic cleared';
     else text = raw || null;
     if (text === null) return null;
     return { id, ts, type, channel, nick, text, direction };

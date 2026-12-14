@@ -128,6 +128,18 @@ m = lib.normalizeEvent({ channel: '#tcpdirect', nick: 'bob', type: 'join', text:
 check('event: system events carry no art fields',
   m !== null && m.text === 'joined' && !('art_lines' in m));
 
+// topic is a system event, not a message from the server (oz dec 13:
+// right-clicking the topic offered "mention ircd.chat" because the
+// type whitelist coerced topic -> message with the server as author).
+m = lib.normalizeEvent({ channel: '#tcpdirect', nick: 'ircd.chat', type: 'topic', text: 'welcome in' });
+check('event: topic stays topic, display text synthesized',
+  m !== null && m.type === 'topic' && m.text === 'topic: welcome in',
+  JSON.stringify(m));
+m = lib.normalizeEvent({ channel: '#tcpdirect', nick: 'alice', type: 'topic', text: '' });
+check('event: cleared topic kept as system line',
+  m !== null && m.type === 'topic' && m.text === 'topic cleared',
+  JSON.stringify(m));
+
 // --- push payload ---------------------------------------------------------
 let p = push.pushPayload({ channel: '#tcpdirect', nick: 'bob', type: 'message', text: '\x0304,12hello\x02 world\x0f', id: '1', ts: 1 });
 check('push: body stripped of codes and color digits', p.body === 'hello world', p.body);
