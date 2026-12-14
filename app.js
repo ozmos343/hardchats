@@ -586,13 +586,24 @@ function nearBottom() {
   return logEl.scrollHeight - logEl.scrollTop - logEl.clientHeight < 80;
 }
 
+// opening a conversation lands ready to type (oz, dec 13, 2026) —
+// but only where a keyboard isn't an ambush: fine-pointer devices
+// get the focus, touch gets the bottom landing without the keyboard
+// popping over the log he just opened.
+function focusComposer() {
+  try {
+    if (window.matchMedia('(pointer: fine)').matches) msgInput.focus();
+  } catch { /* no matchMedia: leave focus alone */ }
+}
+
 function appendMessages(msgs) {
   if (!msgs.length) return;
-  const stick = nearBottom();
   // the first batch after a switch is the join backlog: baseline it,
-  // never badge it. later batches count only while the tab is
-  // hidden — open and visible means seen as it lands.
+  // never badge it, and land at the bottom — opening a conversation
+  // shows the latest message, always. later batches stick only when
+  // already near the bottom, so reading history is never yanked.
   const historyBatch = currentHistoryPending;
+  const stick = historyBatch || nearBottom();
   currentHistoryPending = false;
   let unreadChanged = false;
   for (const m of msgs) {
@@ -793,7 +804,7 @@ function showApp() {
     usersPanel.classList.add('collapsed');
     usersToggle.setAttribute('aria-expanded', 'false');
   }
-  msgInput.focus();
+  focusComposer();
   initPush();
 }
 
@@ -904,6 +915,8 @@ function switchChannel(ch) {
   } catch { /* url sync is best-effort */ }
   renderChannels();
   renderUsers(null); // clear the old channel's list at once; the poll refills it
+  logEl.scrollTop = logEl.scrollHeight;
+  focusComposer();
   poll();
   pollUsers();
 }
@@ -918,7 +931,7 @@ if ('serviceWorker' in navigator) {
     if (!authed) { pendingChannel = d.channel; return; }
     pendingChannel = null;
     switchChannel(d.channel);
-    msgInput.focus();
+    focusComposer();
   });
 }
 
