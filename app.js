@@ -52,6 +52,8 @@ let describeImages = false;  // image descriptions are opt-in — off by default
 // opt-ins from when describing defaulted on, so existing browsers kept
 // describing. v2 starts everyone opted out; describing is opt-in again.
 try { describeImages = localStorage.getItem('describeImages.v2') === '1'; } catch { /* no storage */ }
+let preserveFilename = false; // keep the original filename on uploads — opt-in, persisted
+try { preserveFilename = localStorage.getItem('preserveFilename.v1') === '1'; } catch { /* no storage */ }
 
 // theme/font/palette state is the shared selector's now
 // (appearance.js + themes.casuconsulto.click, contract in
@@ -1397,6 +1399,12 @@ async function uploadFile(file, onPhase) {
     // the upload goes straight to the return below.
     const wantDescribe = isImage && describeImages;
     if (wantDescribe) form.append('describe', '1');
+    // preserve filename (oz, dec 13, 2026): opt-in, off by default.
+    // on, the up-service keeps the (sanitized) original name in the
+    // sidecar, the content-disposition, and the returned url's last
+    // path segment — track names survive the trip. off, the form is
+    // exactly what it always was.
+    if (preserveFilename) form.append('preserve_name', '1');
     if (wantDescribe) { setUploadStatus('describing…'); if (onPhase) onPhase('describing'); }
     const upRes = await fetch(data.uploadUrl, { method: 'POST', body: form });
     let upData = null;
@@ -1601,6 +1609,21 @@ function renderPreview() {
       try { localStorage.setItem('describeImages.v2', describeImages ? '1' : '0'); } catch { /* no storage */ }
     });
     label.append(box, document.createTextNode(' describe images'));
+    attachPreview.appendChild(label);
+  }
+  // preserve filename: offered whenever anything is staged, any
+  // type — audio is the motivating case, the rest work the same.
+  if (pendingFiles.length) {
+    const label = document.createElement('label');
+    label.className = 'describe-toggle preserve-toggle';
+    const box = document.createElement('input');
+    box.type = 'checkbox';
+    box.checked = preserveFilename;
+    box.addEventListener('change', () => {
+      preserveFilename = box.checked;
+      try { localStorage.setItem('preserveFilename.v1', preserveFilename ? '1' : '0'); } catch { /* no storage */ }
+    });
+    label.append(box, document.createTextNode(' preserve filename'));
     attachPreview.appendChild(label);
   }
 }
