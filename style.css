@@ -160,11 +160,15 @@ code { font-family: var(--mono); color: var(--amber); font-size: 12px; }
 }
 .chan-list { list-style: none; margin: 0; padding: 6px 0; flex: 1; overflow-y: auto; }
 .chan-list li button {
-  display: block; width: 100%; text-align: left; background: none; color: var(--text);
+  display: flex; width: 100%; text-align: left; background: none; color: var(--text);
   border: 0; border-radius: 0; padding: 8px 12px; font-family: var(--mono);
   font-size: 13px; font-weight: 400; cursor: pointer; overflow: hidden;
-  text-overflow: ellipsis; white-space: nowrap;
+  white-space: nowrap;
 }
+/* the name ellipsizes, the unread affix never does — a long channel
+   name must not eat the count. */
+.chan-list .chan-name { overflow: hidden; text-overflow: ellipsis; }
+.chan-list .unread-count { flex: 0 0 auto; color: var(--amber); font-weight: 700; }
 .chan-list li button:hover { background: var(--pane2); }
 .chan-list li.active button { background: var(--pane2); color: var(--green); border-left: 2px solid var(--green); }
 /* a privmsg conversation is a bare nick, not a channel: cyan, not

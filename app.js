@@ -72,6 +72,116 @@ try {
   if (q) pendingChannel = q;
 } catch { /* no channel param: first channel wins, as before */ }
 
+// unread (#) affixes (oz, dec 13, 2026): each conversation in the
+// list carries a count of chats not seen yet. last-seen is per
+// conversation, persisted in localStorage as {ts, id} of the newest
+// message accounted for; the count itself is recomputed from the
+// api window on every poll sweep, so a reload badges whatever
+// arrived while away. first load baselines every listed
+// conversation to its newest message — history-on-join is a feature
+// (oz likes the backlog being there), it is not "unread". a
+// conversation appearing mid-session (a new dm, a fresh join) counts
+// from session start instead, so its first message still badges.
+// the open conversation never counts while the tab is visible; while
+// hidden it accrues, and returning to the tab clears it. own
+// messages (nick match — the daemon echo is direction 'in') and
+// presence/system noise never count; message/action/notice do.
+const UNREAD_TYPES = new Set(['message', 'action', 'notice']);
+const sessionStartTs = Date.now();
+let lastSeen = {};           // conv -> {ts, id}
+try {
+  const raw = JSON.parse(localStorage.getItem('hardchatsLastSeen.v1') || '{}');
+  if (raw && typeof raw === 'object') lastSeen = raw;
+} catch { /* no storage: counts still work for the session */ }
+let unreadCounts = {};       // conv -> {n, capped}
+let bootstrapConvs = null;   // conversations present at first load
+let unreadSweepBusy = false;
+let currentHistoryPending = false; // next append batch is the join backlog
+let currentNewest = null;    // newest message seen in the open conversation
+
+function saveLastSeen() {
+  try { localStorage.setItem('hardchatsLastSeen.v1', JSON.stringify(lastSeen)); } catch { /* no storage */ }
+}
+
+// monotonic: last-seen only ever moves forward.
+function markSeen(conv, ts, id) {
+  if (!conv || !Number.isFinite(ts)) return;
+  const prev = lastSeen[conv];
+  if (prev && (prev.ts > ts || (prev.ts === ts && prev.id && !id))) return;
+  lastSeen[conv] = { ts, id: id || null };
+  saveLastSeen();
+}
+
+function isCountable(m) {
+  if (!m || (m.type && !UNREAD_TYPES.has(m.type))) return false;
+  if (m.direction === 'out') return false;
+  if (selfNick && m.nick && String(m.nick).toLowerCase() === selfNick) return false;
+  return true;
+}
+
+// count countable messages after last-seen in an ascending api
+// window. capped: the window came back full and even its oldest
+// message is unseen, so older unread may exist beyond it — the
+// affix says (200+) rather than lying with a precise number.
+function countUnread(conv, messages) {
+  const seen = lastSeen[conv];
+  if (!seen) return { n: 0, capped: false };
+  let rest = messages;
+  let idFound = false;
+  if (seen.id) {
+    const idx = messages.findIndex((m) => m.id === seen.id);
+    if (idx >= 0) { rest = messages.slice(idx + 1); idFound = true; }
+  }
+  if (!idFound) rest = messages.filter((m) => m.ts > seen.ts);
+  const capped = messages.length >= 200 && !idFound &&
+    messages.length > 0 && messages[0].ts > seen.ts;
+  return { n: rest.filter(isCountable).length, capped };
+}
+
+// the poll only fetches the open conversation, so unread for the
+// rest is a sweep: one /messages read per other conversation,
+// after=last-seen so the response is just what's new. no backend
+// change — the existing api already answers per conversation.
+async function sweepUnread() {
+  if (!authed || unreadSweepBusy) return;
+  unreadSweepBusy = true;
+  try {
+    for (const conv of channels) {
+      if (conv === current) continue;
+      let seen = lastSeen[conv];
+      if (!seen && bootstrapConvs && !bootstrapConvs.has(conv)) {
+        // appeared mid-session: count from session start, so a new
+        // dm's first message badges but pre-session backlog doesn't.
+        markSeen(conv, sessionStartTs, null);
+        seen = lastSeen[conv];
+      }
+      if (!seen) {
+        // first load: baseline to the newest message, badge nothing.
+        const { res, data } = await api('/messages?channel=' +
+          encodeURIComponent(conv) + '&limit=200');
+        if (res.status === 401 || !data || !data.ok) continue;
+        const msgs = data.messages || [];
+        const newest = msgs[msgs.length - 1];
+        markSeen(conv, newest ? newest.ts : Date.now(), newest ? newest.id : null);
+        unreadCounts[conv] = { n: 0, capped: false };
+        continue;
+      }
+      // after=ts-1 when an id is known: the window then includes the
+      // last-seen message itself, so counting can slice by position
+      // and same-millisecond arrivals after it still count.
+      const after = seen.id ? seen.ts - 1 : seen.ts;
+      const { res, data } = await api('/messages?channel=' +
+        encodeURIComponent(conv) + '&limit=200&after=' + encodeURIComponent(after));
+      if (res.status === 401 || !data || !data.ok) continue;
+      if (conv === current) continue; // switched into it mid-sweep
+      unreadCounts[conv] = countUnread(conv, data.messages || []);
+    }
+  } finally {
+    unreadSweepBusy = false;
+  }
+  renderChannels();
+}
+
 async function api(path, opts) {
   const res = await fetch(API + path, Object.assign({ credentials: 'same-origin' }, opts || {}));
   let data = null;
@@ -477,9 +587,32 @@ function nearBottom() {
 function appendMessages(msgs) {
   if (!msgs.length) return;
   const stick = nearBottom();
+  // the first batch after a switch is the join backlog: baseline it,
+  // never badge it. later batches count only while the tab is
+  // hidden — open and visible means seen as it lands.
+  const historyBatch = currentHistoryPending;
+  currentHistoryPending = false;
+  let unreadChanged = false;
   for (const m of msgs) {
     if (seenIds.has(m.id)) continue;
     seenIds.add(m.id);
+    if (current && m.channel === current) {
+      if (!currentNewest || m.ts >= currentNewest.ts) {
+        currentNewest = { ts: m.ts, id: m.id };
+      }
+      if (historyBatch || !document.hidden) {
+        markSeen(current, m.ts, m.id);
+        if (unreadCounts[current] && unreadCounts[current].n) {
+          unreadCounts[current] = { n: 0, capped: false };
+          unreadChanged = true;
+        }
+      } else if (isCountable(m)) {
+        const c = unreadCounts[current] || { n: 0, capped: false };
+        c.n++;
+        unreadCounts[current] = c;
+        unreadChanged = true;
+      }
+    }
     noteRendered(m); // archive dedupe key + scrollback cursor (below)
     lastId = m.id;
     if (m.ts > lastTs) lastTs = m.ts;
@@ -503,6 +636,7 @@ function appendMessages(msgs) {
   }
   emptyState.hidden = logEl.children.length > 0;
   if (stick) logEl.scrollTop = logEl.scrollHeight;
+  if (unreadChanged) renderChannels();
 }
 
 function renderPending(p) {
@@ -552,7 +686,20 @@ function renderChannels() {
     li.dataset.conv = ch;
     const b = document.createElement('button');
     b.type = 'button';
-    b.textContent = ch;
+    const name = document.createElement('span');
+    name.className = 'chan-name';
+    name.textContent = ch;
+    b.appendChild(name);
+    const unread = unreadCounts[ch];
+    if (unread && unread.n > 0) {
+      li.className += (li.className ? ' ' : '') + 'unread';
+      const affix = document.createElement('span');
+      affix.className = 'unread-count';
+      affix.textContent = ' (' + unread.n + (unread.capped ? '+' : '') + ')';
+      b.appendChild(affix);
+      b.setAttribute('aria-label', ch + ', ' + unread.n +
+        (unread.capped ? ' or more' : '') + ' unread');
+    }
     b.addEventListener('click', () => switchChannel(ch));
     li.appendChild(b);
     channelList.appendChild(li);
@@ -652,6 +799,7 @@ async function bootstrap() {
   const { res, data } = await api('/messages');
   if (res.status === 401 || !data || !data.ok) { showLogin(); return; }
   channels = data.channels || [];
+  if (!bootstrapConvs) bootstrapConvs = new Set(channels);
   renderStatus(data.status);
   renderChannels();
   showApp();
@@ -685,6 +833,7 @@ async function poll() {
   // appends would land under the context window with an unmarked gap
   // of days — hold them until back-to-live reloads the kv window.
   if (data.messages && !archive.context) appendMessages(data.messages);
+  await sweepUnread();
 }
 
 function startPolling() {
@@ -710,6 +859,15 @@ function stopPolling() {
 }
 
 document.addEventListener('visibilitychange', () => {
+  // returning to the tab: the open conversation is seen again, so
+  // whatever accrued while hidden clears before the poll lands.
+  if (!document.hidden && current) {
+    if (currentNewest) markSeen(current, currentNewest.ts, currentNewest.id);
+    if (unreadCounts[current] && unreadCounts[current].n) {
+      unreadCounts[current] = { n: 0, capped: false };
+      renderChannels();
+    }
+  }
   // next tick picks up the new interval; also poll immediately on return.
   if (!document.hidden && authed) poll();
 });
@@ -717,6 +875,11 @@ document.addEventListener('visibilitychange', () => {
 function switchChannel(ch) {
   if (!channels.includes(ch)) channels = [...channels, ch].sort();
   current = ch;
+  currentHistoryPending = true;
+  currentNewest = null;
+  // opening a conversation is seeing it: the affix clears now, and
+  // the history batch baselines last-seen when it lands.
+  if (!document.hidden) unreadCounts[ch] = { n: 0, capped: false };
   lastId = null;
   lastTs = 0;
   seenIds = new Set();
@@ -787,6 +950,8 @@ function openDm(nick) {
 async function partChannel(target) {
   const wasCurrent = target === current;
   if (!(await sendCurrent('part', '', target))) return false;
+  // a later rejoin starts clean: no stale last-seen badging the backlog.
+  delete lastSeen[target]; delete unreadCounts[target]; saveLastSeen();
   channels = channels.filter((c) => c !== target);
   renderChannels();
   if (wasCurrent) {
@@ -802,6 +967,7 @@ async function partChannel(target) {
 async function closeConversation(nick) {
   const wasCurrent = nick === current;
   if (!(await sendCurrent('close', '', nick))) return false;
+  delete lastSeen[nick]; delete unreadCounts[nick]; saveLastSeen();
   channels = channels.filter((c) => c !== nick);
   renderChannels();
   if (wasCurrent) {
