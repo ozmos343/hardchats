@@ -216,6 +216,7 @@ let bwToken = null;        // bownser session token, memory only
 let bwApiBase = 'https://api.casuconsulto.click/bownser';
 let bwWsUrl = 'wss://api.casuconsulto.click/bownser/ws';
 let bwServer = 'ircd.chat';
+let bwUser = 'oz'; // f27: session user, from hello/status
 let bwWs = null;
 let bwLastSeq = 0;
 let bwHelloSeen = false;
@@ -227,10 +228,16 @@ const bwAcks = new Map();   // client_id -> {resolve, reject}
 const bwMeta = new Map();   // channel -> {topic, dm, ui}
 let bwClientSeq = 0;
 
-function convId(channel) { return 'irc:' + bwServer + ':' + channel; }
+// f27 final shape irc:<user>:<server>:<channel>; the pre-f27
+// alias irc:<server>:<channel> still parses (daemon hello
+// markers / older deploys) so no read-marker loss either way.
+function convId(channel) { return 'irc:' + bwUser + ':' + bwServer + ':' + channel; }
 function channelOfConvId(id) {
-  const prefix = 'irc:' + bwServer + ':';
-  return typeof id === 'string' && id.startsWith(prefix) ? id.slice(prefix.length) : null;
+  if (typeof id !== 'string') return null;
+  const prefix = 'irc:' + bwUser + ':' + bwServer + ':';
+  if (id.startsWith(prefix)) return id.slice(prefix.length);
+  const legacy = 'irc:' + bwServer + ':';
+  return id.startsWith(legacy) ? id.slice(legacy.length) : null;
 }
 
 async function bwFetch(path) {
@@ -291,6 +298,7 @@ function normalizeDaemonEvent(ev) {
 function bwStatusOf(status) {
   if (!status) return null;
   if (status.server) bwServer = status.server;
+  if (status.user) bwUser = status.user;
   return {
     state: status.connected ? 'online' : 'offline',
     nick: status.nick || null,
@@ -306,6 +314,7 @@ function bwApplyConversations(convs) {
     if (!c || !c.channel) continue;
     bwMeta.set(c.channel, { topic: c.topic || '', dm: !!c.dm, ui: !!c.ui });
     if (c.server) bwServer = c.server;
+    if (c.user) bwUser = c.user;
     if (c.ui) ui.push(c.channel);
   }
   channels = ui.length ? ui.sort() : ['#tcpdirect'];
@@ -374,6 +383,7 @@ function bwOnEnvelope(m) {
   switch (m.type) {
     case 'hello': {
       bwHelloSeen = true;
+      if (m.user) bwUser = m.user;
       bwReconnectMs = 1000;
       renderStatus(bwStatusOf(m.status));
       bwApplyConversations(m.conversations);

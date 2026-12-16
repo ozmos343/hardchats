@@ -56,9 +56,9 @@ function makePage(opts) {
     }
     if (u.includes('api.casuconsulto.click/bownser/conversations')) {
       return reply({ ok: true, conversations: [
-        { id: 'irc:ircd.chat:#tcpdirect', protocol: 'irc', server: 'ircd.chat', channel: '#tcpdirect', users: 44, topic: 'the topic', ui: true },
-        { id: 'irc:ircd.chat:#daemononly', protocol: 'irc', server: 'ircd.chat', channel: '#daemononly', users: 3 },
-        { id: 'irc:ircd.chat:alice', protocol: 'irc', server: 'ircd.chat', channel: 'alice', users: 1, dm: true, ui: true },
+        { id: 'irc:oz:ircd.chat:#tcpdirect', protocol: 'irc', server: 'ircd.chat', channel: '#tcpdirect', users: 44, topic: 'the topic', ui: true },
+        { id: 'irc:oz:ircd.chat:#daemononly', protocol: 'irc', server: 'ircd.chat', channel: '#daemononly', users: 3 },
+        { id: 'irc:oz:ircd.chat:alice', protocol: 'irc', server: 'ircd.chat', channel: 'alice', users: 1, dm: true, ui: true },
       ] });
     }
     if (u.includes('api.casuconsulto.click/bownser/status')) {
@@ -153,17 +153,17 @@ function makePage(opts) {
   ws.push({ type: 'hello', seq: 10, user: 'oz',
     status: { nick: 'oz', server: 'ircd.chat', connected: true },
     conversations: [
-      { id: 'irc:ircd.chat:#tcpdirect', channel: '#tcpdirect', server: 'ircd.chat', users: 44, topic: 'the topic', ui: true },
-      { id: 'irc:ircd.chat:alice', channel: 'alice', server: 'ircd.chat', users: 1, dm: true, ui: true },
+      { id: 'irc:oz:ircd.chat:#tcpdirect', channel: '#tcpdirect', server: 'ircd.chat', users: 44, topic: 'the topic', ui: true },
+      { id: 'irc:oz:ircd.chat:alice', channel: 'alice', server: 'ircd.chat', users: 1, dm: true, ui: true },
     ], mark_read: {} });
   await sleep(20);
 
   // live event in current + unread in other + new dm
-  ws.push({ type: 'event', seq: 11, conversation: 'irc:ircd.chat:#tcpdirect',
+  ws.push({ type: 'event', seq: 11, conversation: 'irc:oz:ircd.chat:#tcpdirect',
     event: { id: 'e4', ts: nowSec, type: 'privmsg', channel: '#tcpdirect', nick: 'bob', text: 'live one' } });
-  ws.push({ type: 'event', seq: 12, conversation: 'irc:ircd.chat:alice',
+  ws.push({ type: 'event', seq: 12, conversation: 'irc:oz:ircd.chat:alice',
     event: { id: 'e5', ts: nowSec, type: 'privmsg', channel: 'alice', nick: 'alice', text: 'dm hi' } });
-  ws.push({ type: 'event', seq: 13, conversation: 'irc:ircd.chat:dave',
+  ws.push({ type: 'event', seq: 13, conversation: 'irc:oz:ircd.chat:dave',
     event: { id: 'e6', ts: nowSec, type: 'privmsg', channel: 'dave', nick: 'dave', text: 'new dm' } });
   await sleep(600); // mark_read debounce
   check('live event appended to open conversation', logText().includes('live one'));
@@ -171,7 +171,7 @@ function makePage(opts) {
   check('new dm conversation appears with badge', /dave \(1\)/.test(chanText()), chanText());
   check('mark_read sent for open conversation',
     ws.sent.some((m) => m.type === 'mark_read' &&
-      m.conversation === 'irc:ircd.chat:#tcpdirect' && m.event_id === 'e4'),
+      m.conversation === 'irc:oz:ircd.chat:#tcpdirect' && m.event_id === 'e4'),
     JSON.stringify(ws.sent));
 
   // sends
@@ -187,7 +187,7 @@ function makePage(opts) {
   await type('hello ws');
   check('plain message is a ws message envelope',
     ws.sent.some((m) => m.type === 'message' && m.text === 'hello ws' &&
-      m.conversation === 'irc:ircd.chat:#tcpdirect'), JSON.stringify(ws.sent));
+      m.conversation === 'irc:oz:ircd.chat:#tcpdirect'), JSON.stringify(ws.sent));
   check('optimistic pending row rendered', logText().includes('hello ws'));
 
   ws.sent.length = 0;
@@ -200,7 +200,7 @@ function makePage(opts) {
   await type('/whois bob');
   check('/whois is a control envelope',
     ws.sent.some((m) => m.type === 'control' && m.action === 'whois' && m.text === 'bob'));
-  ws.push({ type: 'event', seq: 14, conversation: 'irc:ircd.chat:#tcpdirect',
+  ws.push({ type: 'event', seq: 14, conversation: 'irc:oz:ircd.chat:#tcpdirect',
     event: { id: 's1', ts: nowSec, type: 'system', channel: '#tcpdirect', nick: 'ircd.chat', text: 'bob is bob@host (Bob)' } });
   await sleep(20);
   check('whois result renders as system row', logText().includes('bob is bob@host'));
