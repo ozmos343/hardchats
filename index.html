@@ -219,7 +219,7 @@ try{var d=document.documentElement;if(document.cookie.indexOf('casu-theme=')<0){
 
   <div id="settingsPanel" class="settings" hidden>
     <div id="theme-selector"><p class="note">theme selector loading…</p></div>
-    <label class="complete-toggle"><input id="completeToggle" type="checkbox"> typing autocomplete — ghost text in your own voice (local model, off by default; tab or tap the chip to accept, it never sends)</label>
+    <label class="complete-toggle"><input id="completeToggle" type="checkbox"> typing autocomplete — ghost text + whole-reply suggestions in your own voice (local model, off by default; tab accepts ghost, ✦ reply / ctrl+. suggests a reply and ctrl+. again or “use reply” accepts it — it never sends)</label>
     <p class="note">a theme is a whole look — the font follows it unless you lock one, and the palette is the color scheme inside it, remembered per theme. the selector is the shared casuconsulto.click one, so your pick is remembered across the whole site; fonts stay self-hosted here. the symbols font sits behind every other font, so nerd glyphs render in any of them.</p>
   </div>
 
@@ -294,6 +294,19 @@ try{var d=document.documentElement;if(document.cookie.indexOf('casu-theme=')<0){
             <div id="ghostMirror" class="ghost-mirror" aria-hidden="true"></div>
             <textarea id="msgInput" rows="1" placeholder="message…" maxlength="10000" role="combobox" aria-haspopup="listbox" aria-expanded="false" aria-controls="slashPopup" aria-autocomplete="list"></textarea>
             <button id="ghostChip" class="ghost-chip" type="button" hidden aria-label="accept autocomplete suggestion" title="accept suggestion (tab)">⇥ accept</button>
+            <!-- f34 slice 2 whole-reply suggestion: chip shows only
+                 on an empty composer (opted in); the card overlays
+                 above the composer like the slash popup so the
+                 one-viewport layout never moves. deliberate accept
+                 only: use-reply tap or ctrl+. again, never tab or
+                 enter. acceptance edits the composer, never sends. -->
+            <div id="replyCard" class="reply-card" hidden role="status" aria-live="polite">
+              <span id="replySpinner" class="reply-spinner" hidden aria-hidden="true"></span>
+              <span id="replyText" class="reply-text"></span>
+              <button id="replyUse" class="reply-use" type="button" hidden>use reply</button>
+              <button id="replyDismiss" class="reply-dismiss" type="button" aria-label="dismiss reply suggestion" title="dismiss (esc)">×</button>
+            </div>
+            <button id="replyBtn" class="reply-btn" type="button" hidden aria-label="suggest a whole reply" title="suggest a whole reply (ctrl+.)">✦ reply</button>
             <button id="attachBtn" class="attach" type="button" aria-label="attach image, audio, video, text or json" title="attach image, audio, video, text or json">📎</button>
             <input id="fileInput" type="file" accept="image/*,audio/*,video/*,.txt,.json" multiple hidden>
           </div>

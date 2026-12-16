@@ -1275,7 +1275,7 @@ function showLogin() {
   pushStatus.hidden = true;
   clearPending(); // staged attachments don't survive a logout
   mentionNick = null; // neither does the mention
-  dismissGhost(); completeEnabled = false; completeToggle.checked = false;
+  dismissGhost(); dismissReply(); completeEnabled = false; completeToggle.checked = false;
   stopPolling();
   updateViewSwitch();
   passcodeInput.focus();
@@ -1469,7 +1469,8 @@ function switchChannel(ch) {
   pending = [];
   clearPending(); // staged attachments belong to the old channel
   mentionNick = null; // so does the mention
-  dismissGhost(); // and any ghost fetched for the old conversation
+  dismissGhost(); dismissReply(); // and any ghost/reply fetched for the old conversation
+  updateReplyBtn();
   logEl.innerHTML = '';
   emptyState.hidden = false;
   chanLabel.textContent = ch;
@@ -1799,6 +1800,28 @@ msgInput.addEventListener('keydown', (e) => {
       return;
     }
   }
+  // f34 slice 2 reply: ctrl+. suggests a whole reply on an empty
+  // composer and accepts a shown suggestion (deliberate key, not
+  // tab/enter — those never accept a whole reply). ctrl+space was
+  // rejected: macos input-source switching eats it; alt+space is
+  // the windows window menu. esc dismisses the reply card first.
+  if (e.key === '.' && e.ctrlKey && !e.metaKey && !e.altKey) {
+    if (replyState === 'suggestion') {
+      e.preventDefault();
+      acceptReply();
+      return;
+    }
+    if (replyEligible() || replyState === 'empty') {
+      e.preventDefault();
+      fetchReply();
+      return;
+    }
+  }
+  if (e.key === 'Escape' && replyState !== 'idle') {
+    e.preventDefault();
+    dismissReply();
+    return;
+  }
   // f34 ghost: tab accepts (slash popup above keeps priority),
   // esc dismisses. enter still sends exactly as before.
   if (e.key === 'Tab' && ghostTextShown) {
@@ -1936,6 +1959,9 @@ function dismissGhost() {
 }
 
 msgInput.addEventListener('input', () => {
+  // typing dismisses a shown/loading reply suggestion outright
+  if (replyState !== 'idle') dismissReply();
+  updateReplyBtn();
   // typing dismisses the shown ghost; a new pause refetches
   if (ghostTextShown && msgInput.value !== ghostFor) clearGhost();
   if (ghostDismissedFor !== null && msgInput.value !== ghostDismissedFor) {
@@ -1955,6 +1981,130 @@ ghostChip.addEventListener('pointerdown', (e) => {
   acceptGhost();
 });
 
+// ------------------------------------------- f34 whole-reply suggestion --
+// slice 2: empty composer + ✦ reply chip (phone) or ctrl+. asks
+// the daemon for one whole suggested reply. context is assembled
+// server-side (recent ring + archive, own conversation only) —
+// the client sends no transcript. the suggestion renders as a
+// card above the composer, distinct from ghost text, and only a
+// deliberate act takes it: use-reply tap or ctrl+. again. tab and
+// enter never accept it; esc, typing, the ×, a conversation
+// switch, logout, or opting out dismisses and cancels in-flight.
+// the model leg takes seconds, so loading is a labeled spinner
+// card, not a silent wait. acceptance only edits the composer.
+const replyBtn = $('replyBtn');
+const replyCard = $('replyCard');
+const replyText = $('replyText');
+const replyUse = $('replyUse');
+const replyDismiss = $('replyDismiss');
+const replySpinner = $('replySpinner');
+let replyState = 'idle'; // idle | loading | suggestion | empty
+let replySuggestion = '';
+let replySeq = 0;
+let replyAbort = null;
+
+function replyEligible() {
+  return completeEnabled && transport === 'ws' && !!bwToken &&
+    !readOnlyView() && !!current && msgInput.value === '' &&
+    replyState === 'idle';
+}
+
+function updateReplyBtn() {
+  if (replyBtn) replyBtn.hidden = !replyEligible();
+}
+
+function renderReplyCard(state, text) {
+  replyState = state;
+  replyText.textContent = text;
+  replySpinner.hidden = state !== 'loading';
+  replyUse.hidden = state !== 'suggestion';
+  replyCard.hidden = state === 'idle';
+  updateReplyBtn();
+}
+
+function dismissReply() {
+  replySeq++; // in-flight response is stale now
+  if (replyAbort) replyAbort.abort();
+  replySuggestion = '';
+  renderReplyCard('idle', '');
+}
+
+async function fetchReply() {
+  if (replyState === 'loading' || replyState === 'suggestion') return;
+  if (!completeEnabled || transport !== 'ws' || !bwToken ||
+      readOnlyView() || !current || msgInput.value !== '') return;
+  const conversation = convId(current);
+  const seq = ++replySeq;
+  if (replyAbort) replyAbort.abort();
+  replyAbort = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  renderReplyCard('loading', 'suggesting a reply… (local model, a few seconds)');
+  let data = null;
+  try {
+    const res = await fetch(bwApiBase + '/complete', {
+      method: 'POST',
+      headers: {
+        Authorization: 'Bearer ' + bwToken,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ conversation, prefix: '', mode: 'reply' }),
+      signal: replyAbort ? replyAbort.signal : undefined,
+    });
+    data = await res.json().catch(() => null);
+    if (!res.ok && !(data && data.reason)) data = { reason: 'rate_limited' };
+  } catch {
+    if (seq !== replySeq) return; // dismissed while in flight
+    renderReplyCard('empty', 'no suggestion — the local model timed out or is down');
+    return;
+  }
+  // stale guard: dismissed, switched conversation, or typed meanwhile
+  if (seq !== replySeq || convId(current) !== conversation ||
+      msgInput.value !== '') return;
+  if (data && data.ok && typeof data.completion === 'string' && data.completion) {
+    replySuggestion = data.completion;
+    renderReplyCard('suggestion', data.completion);
+    return;
+  }
+  const reason = data && data.reason;
+  renderReplyCard('empty',
+    reason === 'no_context'
+      ? 'no suggestion — not enough recent conversation here yet'
+      : reason === 'rate_limited'
+        ? 'no suggestion — rate limited, give it a minute'
+        : reason === 'disabled' || reason === 'kill_switch'
+          ? 'no suggestion — autocomplete is off'
+          : 'no suggestion — the local model timed out or is down');
+}
+
+function acceptReply() {
+  if (replyState !== 'suggestion' || !replySuggestion) return false;
+  msgInput.value = replySuggestion;
+  replySuggestion = '';
+  renderReplyCard('idle', '');
+  autoGrow();
+  updateSendState();
+  reconcileMention();
+  msgInput.focus();
+  msgInput.setSelectionRange(msgInput.value.length, msgInput.value.length);
+  // no ghost chaining: a whole reply is a finished message to
+  // edit, not a prefix begging a continuation.
+  return true;
+}
+
+// pointerdown, not click: lands before focus leaves the composer
+// on touch, same as the ghost chip and slash rows.
+replyBtn.addEventListener('pointerdown', (e) => {
+  e.preventDefault();
+  fetchReply();
+});
+replyUse.addEventListener('pointerdown', (e) => {
+  e.preventDefault();
+  acceptReply();
+});
+replyDismiss.addEventListener('pointerdown', (e) => {
+  e.preventDefault();
+  dismissReply();
+});
+
 async function syncCompletePrefs() {
   if (!bwToken || transport !== 'ws') return;
   try {
@@ -1967,7 +2117,8 @@ async function syncCompletePrefs() {
     completeEnabled = !!data.enabled && !!data.available;
     completeToggle.checked = !!data.enabled;
     completeToggle.disabled = !data.available;
-    if (!completeEnabled) clearGhost();
+    if (!completeEnabled) { clearGhost(); dismissReply(); }
+    updateReplyBtn();
   } catch { /* prefs unreachable: stays off, typing unaffected */ }
 }
 
@@ -1991,8 +2142,9 @@ completeToggle.addEventListener('change', async () => {
     if (!res.ok || !data || !data.ok) throw new Error('prefs refused');
     completeEnabled = !!data.enabled && !!data.available;
     completeToggle.checked = !!data.enabled;
-    if (!completeEnabled) clearGhost();
-    else scheduleGhost();
+    if (!completeEnabled) { clearGhost(); dismissReply(); }
+    updateReplyBtn();
+    if (completeEnabled) scheduleGhost();
   } catch {
     completeToggle.checked = completeEnabled;
     setTransientStatus('could not save autocomplete preference');

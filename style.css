@@ -523,6 +523,52 @@ code { font-family: var(--mono); color: var(--amber); font-size: 12px; }
   font-size: 12px; font-weight: 400; cursor: pointer;
 }
 .ghost-chip[hidden] { display: none; }
+/* f34 slice 2 whole-reply suggestion: chip on the empty composer
+   (same corner as the ghost chip — mutually exclusive, ghost
+   needs typed text), card overlays above the composer like the
+   slash popup. distinct from ghost: solid card, green edge, the
+   suggestion is a whole message you deliberately take, not a
+   continuation you tab through. tap targets 40px for thumbs.
+   theme vars only, like everything else here. */
+.reply-btn {
+  position: absolute; right: 40px; bottom: 2px; z-index: 2;
+  min-height: 40px; padding: 6px 12px;
+  background: var(--pane); color: var(--green);
+  border: 1px solid var(--line); border-radius: 999px;
+  font-size: 12.5px; font-weight: 400; cursor: pointer;
+}
+.reply-btn[hidden] { display: none; }
+.reply-card {
+  position: absolute; left: 0; right: 0; bottom: calc(100% + 6px); z-index: 41;
+  display: flex; align-items: center; gap: 8px;
+  background: var(--pane2); border: 1px solid var(--line);
+  border-left: 3px solid var(--green); border-radius: 6px;
+  padding: 8px 8px 8px 12px; box-shadow: 0 8px 24px rgba(0, 0, 0, .45);
+}
+.reply-card[hidden] { display: none; }
+.reply-text { flex: 1; min-width: 0; color: var(--text); font-size: 14px; line-height: 1.4; overflow-wrap: break-word; }
+.reply-use {
+  flex: 0 0 auto; min-height: 40px; padding: 6px 14px;
+  background: var(--pane); color: var(--green);
+  border: 1px solid var(--green); border-radius: 999px;
+  font-size: 13px; font-weight: 400; cursor: pointer;
+}
+.reply-use[hidden] { display: none; }
+.reply-dismiss {
+  flex: 0 0 auto; min-width: 40px; min-height: 40px; padding: 6px;
+  background: transparent; color: var(--muted);
+  border: 0; font-size: 16px; font-weight: 400; cursor: pointer;
+}
+.reply-spinner {
+  flex: 0 0 auto; width: 14px; height: 14px; border-radius: 50%;
+  border: 2px solid var(--line); border-top-color: var(--green);
+  animation: reply-spin .8s linear infinite;
+}
+.reply-spinner[hidden] { display: none; }
+@keyframes reply-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) {
+  .reply-spinner { animation: none; }
+}
 .complete-toggle { display: flex; align-items: center; gap: 6px; padding: 8px 4px; color: var(--muted); font-size: 12.5px; cursor: pointer; }
 .complete-toggle input { accent-color: var(--green); }
 /* staged attachments: messenger-style preview strip above the input.
