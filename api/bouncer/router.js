@@ -25,6 +25,7 @@ const lib = require('./_lib');
 const HANDLERS = {
   ack: require('./_ack'),
   archive: require('./_archive'),
+  'bownser-token': require('./_bownser-token'),
   auth: require('./_auth'),
   ingest: require('./_ingest'),
   messages: require('./_messages'),
