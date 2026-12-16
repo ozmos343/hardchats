@@ -32,6 +32,10 @@ const ROOT = path.resolve(process.env.HARDCHATS_ROOT || path.join(__dirname, '..
 const [HOST, PORT] = (process.env.HARDCHATS_LISTEN || '127.0.0.1:8027').split(':');
 const KV_FILE = process.env.HARDCHATS_KV_FILE || '';
 const router = require(path.join(ROOT, 'api', 'bouncer', 'router.js'));
+// casu-deck prompt -> 343-harness (dec 16 2026): /harness/* lives in
+// this relay because it already validates the passcode session the
+// deck holds. see relay/harness.js.
+const { handleHarness } = require(path.join(__dirname, 'harness.js'));
 
 // public url -> router route, mirroring hardchats/vercel.json rewrites
 const ROUTES = {
@@ -296,6 +300,15 @@ function handleStatic(req, res, url) {
 const server = http.createServer((req, res) => {
   const url = new URL(req.url || '/', 'http://' + (req.headers.host || 'localhost'));
   if (url.pathname === '/kv/pipeline' && req.method === 'POST') return handleKv(req, res);
+  if (url.pathname === '/harness' || url.pathname.startsWith('/harness/')) {
+    return handleHarness(req, res, url).catch((err) => {
+      console.error('harness handler error', err && err.message);
+      if (!res.headersSent) res.writeHead(500, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+      if (!res.writableEnded) {
+        res.end(JSON.stringify({ error: { message: 'internal error', type: 'internal_error', code: 'internal_error' } }));
+      }
+    });
+  }
   if (url.pathname.startsWith('/api/bouncer/') || url.pathname === '/api/bouncer') {
     return handleApi(req, res, url);
   }
