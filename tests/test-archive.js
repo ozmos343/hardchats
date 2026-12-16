@@ -241,6 +241,10 @@ function archiveReply(params, state) {
     return reply({
       ok: true, has_more: true,
       messages: [
+        { id: 'j1', ts: NOW - 320, channel: '#tcpdirect', nick: 'tacitus', text: '', type: 'join', prefix: '', echo: false },
+        { id: 'n1', ts: NOW - 315, channel: '#tcpdirect', nick: '', text: '', type: 'names', prefix: '', echo: false },
+        { id: 'n2', ts: NOW - 314, channel: '#tcpdirect', nick: '', text: '', type: 'names_end', prefix: '', echo: false },
+        { id: 't1', ts: NOW - 310, channel: '#tcpdirect', nick: 'ircd.chat', text: 'ircd.chat :: | welcome', type: 'topic', prefix: '', echo: false },
         { id: 'a1', ts: NOW - 300, channel: '#tcpdirect', nick: 'amy', text: 'old one', type: 'message', prefix: '', echo: false },
         { id: 'a2', ts: NOW - 100, channel: '#tcpdirect', nick: 'bob', text: 'kv one', type: 'message', prefix: '', echo: false },
       ],
@@ -314,7 +318,7 @@ async function uiTests() {
   bar.querySelector('.archive-btn').click();
   await sleep(30);
   check('ui: scrollback prepends older, dedupes kv overlap by (ts,nick,text)',
-    JSON.stringify(rowTexts()) === JSON.stringify(['old one', 'kv one', 'kv two']),
+    JSON.stringify(rowTexts()) === JSON.stringify(['joined', 'topic: ircd.chat :: | welcome', 'old one', 'kv one', 'kv two']),
     rowTexts().join('|'));
   check('ui: prepend preserves scroll position (+height delta)',
     log.scrollTop === 450, 'scrollTop=' + log.scrollTop);
@@ -326,11 +330,11 @@ async function uiTests() {
   bar.querySelector('.archive-btn').click();
   await sleep(30);
   check('ui: second page prepends, has_more=false -> beginning marker, no button',
-    JSON.stringify(rowTexts()) === JSON.stringify(['oldest', 'old one', 'kv one', 'kv two']) &&
+    JSON.stringify(rowTexts()) === JSON.stringify(['oldest', 'joined', 'topic: ircd.chat :: | welcome', 'old one', 'kv one', 'kv two']) &&
     bar.textContent.includes('beginning of archive') &&
     bar.querySelector('.archive-btn') === null, bar.textContent);
   check('ui: cursor advanced to oldest fetched ts',
-    Number(state.historyParams[1].get('before_ts')) === NOW - 300);
+    Number(state.historyParams[1].get('before_ts')) === NOW - 320);
   w.close();
 
   // --- error + retry ---

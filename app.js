@@ -3146,25 +3146,19 @@ function resetArchive() {
   renderArchiveBar();
 }
 
-// archive row -> the kv/render shape. echo is your own sent message.
-// art fields ride along so a summary found in scrollback or search
-// context links into the viewer exactly like a live one.
+// archive row -> the kv/render shape, through the same
+// normalization as live daemon events: join/part/topic synthesize
+// display text, names/names_end (state only, empty nick+text)
+// drop instead of rendering as "unknown" rows (oz screenshot
+// dec 16 2026). echo is your own sent message.
 function archiveToMessage(a) {
-  const artLines = sanitizeArtLines(a.art_lines);
-  const burst = Number(a.burst_count);
-  return {
-    id: a.id,
-    ts: Math.round(Number(a.ts) * 1000),
-    type: a.type || 'message',
-    channel: a.channel,
-    nick: a.nick || 'unknown',
-    text: a.text || '',
-    direction: a.echo ? 'out' : 'in',
-    prefix: a.prefix || '',
-    is_art: a.is_art === true || artLines.length > 0,
-    burst_count: Number.isFinite(burst) && burst > 0 ? Math.floor(burst) : undefined,
-    art_lines: artLines.length ? artLines : undefined,
-  };
+  if (!a || typeof a !== 'object') return null;
+  return normalizeDaemonEvent({
+    id: a.id, ts: a.ts, type: a.type, channel: a.channel,
+    nick: a.nick, text: a.text, target: a.target,
+    echo: !!a.echo, prefix: a.prefix,
+    art_lines: a.art_lines, burst_count: a.burst_count,
+  });
 }
 
 function renderArchiveBar() {
@@ -3265,9 +3259,12 @@ async function loadOlder(chain) {
     if (res.status === 401) { showLogin(); return; }
     if (res.status === 503) { st.unavailable = true; return; }
     if (!data || !data.ok || !Array.isArray(data.messages)) { st.error = true; return; }
-    const msgs = data.messages.map(archiveToMessage).sort((a, b) => a.ts - b.ts);
-    if (msgs.length && (st.cursorMs === null || msgs[0].ts < st.cursorMs)) {
-      st.cursorMs = msgs[0].ts; // advance even if every row dedupes
+    const msgs = data.messages.map(archiveToMessage).filter(Boolean).sort((a, b) => a.ts - b.ts);
+    // cursor advances over raw fetched rows, dropped state-only
+    // rows (names) included, so an all-names page can't wedge it
+    const rawTs = data.messages.map((m) => Number(m.ts) * 1000).filter((t) => t > 0);
+    if (rawTs.length && (st.cursorMs === null || Math.min(...rawTs) < st.cursorMs)) {
+      st.cursorMs = Math.min(...rawTs);
     }
     const fresh = msgs.filter((m) => !seenIds.has(m.id) && !renderedKeys.has(msgKey(m)));
     prependMessages(fresh);
@@ -3481,8 +3478,9 @@ async function jumpToResult(r) {
       return;
     }
     if (!data || !data.ok || !Array.isArray(data.messages)) throw new Error('archive');
-    const msgs = data.messages.map(archiveToMessage).sort((a, b) => a.ts - b.ts);
+    const msgs = data.messages.map(archiveToMessage).filter(Boolean).sort((a, b) => a.ts - b.ts);
     const target = archiveToMessage(r);
+    if (!target) return;
     if (!msgs.some((m) => m.id === target.id || msgKey(m) === msgKey(target))) {
       msgs.push(target);
       msgs.sort((a, b) => a.ts - b.ts);
