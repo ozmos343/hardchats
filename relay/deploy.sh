@@ -50,7 +50,7 @@ fi
 echo "== cloud caddy leg: handle_path /harness* (api-host ip only) =="
 ssh -i "$CLOUD_KEY" "$CLOUD" "API_HOST_IP=$API_HOST_IP bash -s" <<'REMOTE_EOF'
 set -euo pipefail
-sudo python3 - <<'PYEOF'
+sudo API_HOST_IP="$API_HOST_IP" python3 - <<'PYEOF'
 import os, shutil, time
 path = "/etc/caddy/Caddyfile"
 text = open(path).read()
@@ -83,7 +83,7 @@ REMOTE_EOF
 code=$(curl -s -o /dev/null -w "%{http_code}" https://cloud.casuconsulto.click/harness/health)
 echo "cloud leg from vm (not api host): $code (want 404)"
 [ "$code" = "404" ]
-ssh -i "$KEY" "$BOX" 'curl -s -m 10 https://cloud.casuconsulto.click/harness/health' | head -c 200; echo
+ssh -i "$KEY" "$BOX" 'curl -s -m 10 https://cloud.casuconsulto.click/harness/health' | cut -c1-200
 echo "cloud leg from api host: health above (want harness json)"
 
 echo "== rsync relay code =="
@@ -174,9 +174,9 @@ echo "== smoke =="
 curl -s -o /dev/null -w "unauthed health: %{http_code} (want 401)\n" \
   https://api.casuconsulto.click/harness/health
 curl -s -H "Authorization: Bearer $(cat "$TOKEN_FILE")" \
-  https://api.casuconsulto.click/harness/health | head -c 300; echo
+  https://api.casuconsulto.click/harness/health | cut -c1-300
 curl -s -H "Authorization: Bearer $(cat "$TOKEN_FILE")" \
-  https://api.casuconsulto.click/harness/v1/models | head -c 300; echo
+  https://api.casuconsulto.click/harness/v1/models | cut -c1-300
 curl -s -o /dev/null -w "bouncer status unauthed: %{http_code} (want 401, regression check)\n" \
   https://api.casuconsulto.click/api/bouncer/status
 echo "deploy done: https://api.casuconsulto.click/harness/health"
