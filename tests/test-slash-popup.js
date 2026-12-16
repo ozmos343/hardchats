@@ -75,9 +75,11 @@ check('css: square-cornered themes square the popup too',
   styleCss.includes('[data-theme="hub"] .slash-popup'));
 
 // --- static: registry <-> send-handler pairing (drift guard) ---------
-check('registry is one list in app.js with all six commands',
+check('registry is one list in app.js with all commands (f32 set)',
   appJs.includes('const SLASH_COMMANDS = [') &&
-  ['ai', 'np', 'me', 'msg', 'join', 'part'].every((n) =>
+  ['ai', 'np', 'me', 'msg', 'join', 'part', 'topic', 'op', 'deop',
+   'voice', 'devoice', 'kick', 'ban', 'unban', 'mode', 'invite',
+   'whois', 'nick', 'notice', 'away', 'back', 'quote'].every((n) =>
     appJs.includes("{ name: '" + n + "',")));
 check('send handler still branches on join/msg/part/me literals',
   appJs.includes("body.startsWith('/join ')") &&
@@ -138,7 +140,10 @@ function makePage() {
   check('"/" opens the popup with the full registry, in order',
     !popup.hidden &&
     JSON.stringify(rowNames()) ===
-      JSON.stringify(['ai', 'np', 'me', 'msg', 'join', 'part']),
+      JSON.stringify(['ai', 'np', 'me', 'msg', 'join', 'part', 'topic',
+        'op', 'deop', 'voice', 'devoice', 'kick', 'ban', 'unban',
+        'mode', 'invite', 'whois', 'nick', 'notice', 'away', 'back',
+        'quote']),
     rowNames().join(','));
   check('rows carry usage + one-line lowercase description',
     rows().every((r) => r.querySelector('.slash-usage') &&
@@ -154,8 +159,8 @@ function makePage() {
 
   // --- filtering + token rules ----------------------------------------
   type('/m');
-  check('prefix filter: /m -> me, msg',
-    JSON.stringify(rowNames()) === JSON.stringify(['me', 'msg']),
+  check('prefix filter: /m -> me, msg, mode',
+    JSON.stringify(rowNames()) === JSON.stringify(['me', 'msg', 'mode']),
     rowNames().join(','));
   type('/ms');
   check('prefix filter: /ms -> msg only',
@@ -202,7 +207,7 @@ function makePage() {
   check('arrow up steps back to np', rows()[1].classList.contains('active'));
   key('ArrowUp');
   key('ArrowUp');
-  check('arrow up wraps to part', rows()[5].classList.contains('active'));
+  check('arrow up wraps to quote', rows()[21].classList.contains('active'));
   key('ArrowDown');
   check('arrow down wraps back to ai', rows()[0].classList.contains('active'));
   const enterEv = key('Enter');
