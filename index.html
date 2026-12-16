@@ -219,6 +219,7 @@ try{var d=document.documentElement;if(document.cookie.indexOf('casu-theme=')<0){
 
   <div id="settingsPanel" class="settings" hidden>
     <div id="theme-selector"><p class="note">theme selector loading…</p></div>
+    <label class="complete-toggle"><input id="completeToggle" type="checkbox"> typing autocomplete — ghost text in your own voice (local model, off by default; tab or tap the chip to accept, it never sends)</label>
     <p class="note">a theme is a whole look — the font follows it unless you lock one, and the palette is the color scheme inside it, remembered per theme. the selector is the shared casuconsulto.click one, so your pick is remembered across the whole site; fonts stay self-hosted here. the symbols font sits behind every other font, so nerd glyphs render in any of them.</p>
   </div>
 
@@ -290,7 +291,9 @@ try{var d=document.documentElement;if(document.cookie.indexOf('casu-theme=')<0){
         <div class="composer-row">
           <div class="input-wrap">
             <div id="slashPopup" class="slash-popup" role="listbox" aria-label="slash commands" hidden></div>
+            <div id="ghostMirror" class="ghost-mirror" aria-hidden="true"></div>
             <textarea id="msgInput" rows="1" placeholder="message…" maxlength="10000" role="combobox" aria-haspopup="listbox" aria-expanded="false" aria-controls="slashPopup" aria-autocomplete="list"></textarea>
+            <button id="ghostChip" class="ghost-chip" type="button" hidden aria-label="accept autocomplete suggestion" title="accept suggestion (tab)">⇥ accept</button>
             <button id="attachBtn" class="attach" type="button" aria-label="attach image, audio, video, text or json" title="attach image, audio, video, text or json">📎</button>
             <input id="fileInput" type="file" accept="image/*,audio/*,video/*,.txt,.json" multiple hidden>
           </div>

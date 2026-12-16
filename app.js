@@ -1275,6 +1275,7 @@ function showLogin() {
   pushStatus.hidden = true;
   clearPending(); // staged attachments don't survive a logout
   mentionNick = null; // neither does the mention
+  dismissGhost(); completeEnabled = false; completeToggle.checked = false;
   stopPolling();
   updateViewSwitch();
   passcodeInput.focus();
@@ -1341,6 +1342,7 @@ async function bootstrapWs() {
     }));
   }
   showApp();
+  syncCompletePrefs(); // f34 opt-in state; fire-and-forget, off until proven
   if (!current && pendingChannel) {
     const target = pendingChannel;
     pendingChannel = null;
@@ -1467,6 +1469,7 @@ function switchChannel(ch) {
   pending = [];
   clearPending(); // staged attachments belong to the old channel
   mentionNick = null; // so does the mention
+  dismissGhost(); // and any ghost fetched for the old conversation
   logEl.innerHTML = '';
   emptyState.hidden = false;
   chanLabel.textContent = ch;
@@ -1796,9 +1799,203 @@ msgInput.addEventListener('keydown', (e) => {
       return;
     }
   }
+  // f34 ghost: tab accepts (slash popup above keeps priority),
+  // esc dismisses. enter still sends exactly as before.
+  if (e.key === 'Tab' && ghostTextShown) {
+    e.preventDefault();
+    acceptGhost();
+    return;
+  }
+  if (e.key === 'Escape' && ghostTextShown) {
+    e.preventDefault();
+    dismissGhost();
+    return;
+  }
   if (e.key === 'Enter' && !e.shiftKey) {
     e.preventDefault();
     composer.requestSubmit();
+  }
+});
+
+
+// ---------------------------------------------- f34 ghost autocomplete --
+// inline ghost text from POST /complete on the bownser api: the
+// daemon retrieves the session user's own past messages and asks
+// a local model (lfm2 via 343-harness) for the continuation.
+// opt-in, default off, persisted server-side per user (settings
+// toggle); the client gate mirrors the server prefs, so off =
+// no requests at all. acceptance only edits the composer, never
+// sends: tab on desktop, accept chip tap on phone (no tab key).
+// esc dismisses and sticks at the same text; continued typing
+// dismisses the shown ghost and a fresh pause may fetch a new
+// one. debounce ~150ms, abort + sequence guard on keystroke so
+// stale responses never render. slash popup keeps tab priority.
+const ghostMirror = $('ghostMirror');
+const ghostChip = $('ghostChip');
+const completeToggle = $('completeToggle');
+let completeEnabled = false;   // mirrors server prefs; off until proven on
+let ghostTextShown = '';       // completion currently rendered
+let ghostFor = null;           // composer value the ghost belongs to
+let ghostDismissedFor = null;  // value esc dismissed at
+let ghostTimer = null;
+let ghostSeq = 0;
+let ghostAbort = null;
+
+function clearGhost() {
+  ghostTextShown = '';
+  ghostFor = null;
+  if (ghostMirror) ghostMirror.textContent = '';
+  if (ghostChip) ghostChip.hidden = true;
+  const wrap = msgInput.closest('.input-wrap');
+  if (wrap) wrap.classList.remove('ghost-on');
+}
+
+function renderGhost(prefix, completion) {
+  ghostTextShown = completion;
+  ghostFor = prefix;
+  const typed = document.createElement('span');
+  typed.textContent = prefix;
+  const ghost = document.createElement('span');
+  ghost.className = 'ghost-text';
+  ghost.textContent = completion;
+  ghostMirror.textContent = '';
+  ghostMirror.append(typed, ghost);
+  ghostMirror.scrollTop = msgInput.scrollTop;
+  ghostChip.hidden = false;
+  const wrap = msgInput.closest('.input-wrap');
+  if (wrap) wrap.classList.add('ghost-on');
+}
+
+function ghostEligible(prefix) {
+  return completeEnabled && transport === 'ws' && !!bwToken &&
+    !readOnlyView() && !!current && !slashOpen &&
+    prefix.length >= 3 && !prefix.includes('\n') &&
+    !prefix.trimStart().startsWith('/') &&
+    prefix !== ghostDismissedFor &&
+    msgInput.selectionStart === prefix.length &&
+    msgInput.selectionEnd === prefix.length;
+}
+
+function scheduleGhost() {
+  if (ghostTimer) clearTimeout(ghostTimer);
+  const prefix = msgInput.value;
+  if (!ghostEligible(prefix)) return;
+  ghostTimer = setTimeout(() => { fetchGhost(prefix); }, 150);
+}
+
+async function fetchGhost(prefix) {
+  if (msgInput.value !== prefix || !ghostEligible(prefix)) return;
+  const seq = ++ghostSeq;
+  if (ghostAbort) ghostAbort.abort();
+  ghostAbort = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  let data = null;
+  try {
+    const res = await fetch(bwApiBase + '/complete', {
+      method: 'POST',
+      headers: {
+        Authorization: 'Bearer ' + bwToken,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        conversation: convId(current), prefix, mode: 'inline',
+      }),
+      signal: ghostAbort ? ghostAbort.signal : undefined,
+    });
+    if (!res.ok) return; // 429/down: typing never errors visibly
+    data = await res.json();
+  } catch {
+    return; // aborted or offline: no ghost, no noise
+  }
+  // sequence guard + the text moved on: stale ghost never renders
+  if (seq !== ghostSeq || msgInput.value !== prefix) return;
+  if (data && data.ok && typeof data.completion === 'string' && data.completion) {
+    renderGhost(prefix, data.completion);
+  }
+}
+
+function acceptGhost() {
+  if (!ghostTextShown || msgInput.value !== ghostFor) return false;
+  msgInput.value = ghostFor + ghostTextShown;
+  clearGhost();
+  ghostDismissedFor = null;
+  autoGrow();
+  updateSendState();
+  reconcileMention();
+  msgInput.focus();
+  msgInput.setSelectionRange(msgInput.value.length, msgInput.value.length);
+  scheduleGhost(); // chain: a pause after accepting may offer more
+  return true;
+}
+
+function dismissGhost() {
+  ghostDismissedFor = msgInput.value;
+  ghostSeq++; // in-flight response is stale now
+  if (ghostAbort) ghostAbort.abort();
+  if (ghostTimer) clearTimeout(ghostTimer);
+  clearGhost();
+}
+
+msgInput.addEventListener('input', () => {
+  // typing dismisses the shown ghost; a new pause refetches
+  if (ghostTextShown && msgInput.value !== ghostFor) clearGhost();
+  if (ghostDismissedFor !== null && msgInput.value !== ghostDismissedFor) {
+    ghostDismissedFor = null;
+  }
+  ghostSeq++;
+  if (ghostAbort) ghostAbort.abort();
+  scheduleGhost();
+});
+msgInput.addEventListener('scroll', () => {
+  if (ghostMirror) ghostMirror.scrollTop = msgInput.scrollTop;
+});
+// pointerdown, not click: lands before focus leaves the composer
+// on touch, same as slash rows.
+ghostChip.addEventListener('pointerdown', (e) => {
+  e.preventDefault();
+  acceptGhost();
+});
+
+async function syncCompletePrefs() {
+  if (!bwToken || transport !== 'ws') return;
+  try {
+    const res = await fetch(bwApiBase + '/complete/prefs', {
+      headers: { Authorization: 'Bearer ' + bwToken },
+    });
+    if (!res.ok) return;
+    const data = await res.json();
+    if (!data || !data.ok) return;
+    completeEnabled = !!data.enabled && !!data.available;
+    completeToggle.checked = !!data.enabled;
+    completeToggle.disabled = !data.available;
+    if (!completeEnabled) clearGhost();
+  } catch { /* prefs unreachable: stays off, typing unaffected */ }
+}
+
+completeToggle.addEventListener('change', async () => {
+  const want = completeToggle.checked;
+  if (!bwToken || transport !== 'ws') {
+    completeToggle.checked = completeEnabled;
+    setTransientStatus('typing autocomplete needs the ws transport (bownser api)');
+    return;
+  }
+  try {
+    const res = await fetch(bwApiBase + '/complete/prefs', {
+      method: 'POST',
+      headers: {
+        Authorization: 'Bearer ' + bwToken,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ enabled: want }),
+    });
+    const data = await res.json().catch(() => null);
+    if (!res.ok || !data || !data.ok) throw new Error('prefs refused');
+    completeEnabled = !!data.enabled && !!data.available;
+    completeToggle.checked = !!data.enabled;
+    if (!completeEnabled) clearGhost();
+    else scheduleGhost();
+  } catch {
+    completeToggle.checked = completeEnabled;
+    setTransientStatus('could not save autocomplete preference');
   }
 });
 
@@ -1859,6 +2056,7 @@ composer.addEventListener('submit', async (e) => {
   e.preventDefault();
   if (readOnlyView()) return;
   closeSlashPopup();
+  dismissGhost();
   if (!current) return;
   if (sendBusy) return; // one send at a time — a second enter mid-upload waits, it doesn't eat the new text
   const channel = current; // the send belongs to the channel it was typed in, even if he switches mid-upload
