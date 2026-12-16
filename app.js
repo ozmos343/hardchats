@@ -23,6 +23,7 @@ const composer = $('composer'), msgInput = $('msgInput'), chanLabel = $('chanLab
 const chatPanel = $('chatPanel'), attachBtn = $('attachBtn'), fileInput = $('fileInput'), attachPreview = $('attachPreview');
 const joinForm = $('joinForm'), joinInput = $('joinInput');
 const statusPill = $('statusPill'), statusMeta = $('statusMeta'), logoutBtn = $('logoutBtn');
+const viewSwitchBtn = $('viewSwitchBtn');
 const refreshBtn = $('refreshBtn');
 const pushBtn = $('pushBtn'), pushStatus = $('pushStatus');
 const ctxMenu = $('ctxMenu');
@@ -217,6 +218,9 @@ let bwApiBase = 'https://api.casuconsulto.click/bownser';
 let bwWsUrl = 'wss://api.casuconsulto.click/bownser/ws';
 let bwServer = 'ircd.chat';
 let bwUser = 'oz'; // f27: session user, from hello/status
+let viewUser = null; // f31: null = own view; 'tacitus' = read-only mirror
+function viewUserName() { return viewUser || bwUser; }
+function readOnlyView() { return viewUserName() !== bwUser; }
 let bwWs = null;
 let bwLastSeq = 0;
 let bwHelloSeen = false;
@@ -231,10 +235,19 @@ let bwClientSeq = 0;
 // f27 final shape irc:<user>:<server>:<channel>; the pre-f27
 // alias irc:<server>:<channel> still parses (daemon hello
 // markers / older deploys) so no read-marker loss either way.
-function convId(channel) { return 'irc:' + bwUser + ':' + bwServer + ':' + channel; }
+function convId(channel) { return 'irc:' + viewUserName() + ':' + bwServer + ':' + channel; }
+// owner segment of a final-shape id (irc:<user>:<server>:<channel>);
+// legacy alias ids belong to the session user.
+function convOwnerOf(id) {
+  if (typeof id !== 'string') return null;
+  const parts = id.split(':');
+  if (parts[0] !== 'irc' || parts.length < 3) return null;
+  return parts.length >= 4 ? parts[1] : bwUser;
+}
 function channelOfConvId(id) {
   if (typeof id !== 'string') return null;
-  const prefix = 'irc:' + bwUser + ':' + bwServer + ':';
+  if (convOwnerOf(id) !== viewUserName()) return null;
+  const prefix = 'irc:' + viewUserName() + ':' + bwServer + ':';
   if (id.startsWith(prefix)) return id.slice(prefix.length);
   const legacy = 'irc:' + bwServer + ':';
   return id.startsWith(legacy) ? id.slice(legacy.length) : null;
@@ -298,7 +311,8 @@ function normalizeDaemonEvent(ev) {
 function bwStatusOf(status) {
   if (!status) return null;
   if (status.server) bwServer = status.server;
-  if (status.user) bwUser = status.user;
+  // session user comes from hello / status response user field
+  // only — a viewed user's status carries their name (f31).
   return {
     state: status.connected ? 'online' : 'offline',
     nick: status.nick || null,
@@ -314,10 +328,9 @@ function bwApplyConversations(convs) {
     if (!c || !c.channel) continue;
     bwMeta.set(c.channel, { topic: c.topic || '', dm: !!c.dm, ui: !!c.ui });
     if (c.server) bwServer = c.server;
-    if (c.user) bwUser = c.user;
     if (c.ui) ui.push(c.channel);
   }
-  channels = ui.length ? ui.sort() : ['#tcpdirect'];
+  channels = ui.length ? ui.sort() : (readOnlyView() ? [] : ['#tcpdirect']);
   if (current && !channels.includes(current)) channels = [...channels, current].sort();
   renderChannels();
 }
@@ -385,8 +398,11 @@ function bwOnEnvelope(m) {
       bwHelloSeen = true;
       if (m.user) bwUser = m.user;
       bwReconnectMs = 1000;
-      renderStatus(bwStatusOf(m.status));
-      bwApplyConversations(m.conversations);
+      updateViewSwitch();
+      if (!readOnlyView()) {
+        renderStatus(bwStatusOf(m.status));
+        bwApplyConversations(m.conversations);
+      }
       // other devices' read markers: seed last-seen so badges
       // agree across phone + laptop.
       if (m.mark_read) {
@@ -398,6 +414,8 @@ function bwOnEnvelope(m) {
       break;
     }
     case 'event': {
+      // f31 mirror: render only in the owner's view.
+      if ((m.user || convOwnerOf(m.conversation)) !== viewUserName()) break;
       const msg = normalizeDaemonEvent(m.event);
       if (!msg) break;
       bwOnLiveMessage(msg);
@@ -409,10 +427,12 @@ function bwOnEnvelope(m) {
       break;
     }
     case 'status':
-      renderStatus(bwStatusOf(m.status));
+      if ((m.user || (m.status && m.status.user) || bwUser) === viewUserName()) {
+        renderStatus(bwStatusOf(m.status));
+      }
       break;
     case 'conversations':
-      bwApplyConversations(m.conversations);
+      if ((m.user || bwUser) === viewUserName()) bwApplyConversations(m.conversations);
       break;
     case 'mark_read': {
       const ch = channelOfConvId(m.conversation);
@@ -466,9 +486,10 @@ function bwOnLiveMessage(msg) {
   if (ch === current) {
     if (archive.context) return; // held until back-to-live, as kv poll did
     appendMessages([msg]);
-    if (!document.hidden) bwMarkRead(ch, msg.id);
+    if (!document.hidden && !readOnlyView()) bwMarkRead(ch, msg.id);
     return;
   }
+  if (readOnlyView()) { renderChannels(); return; } // no badges: not oz's unread
   if (!channels.includes(ch)) {
     if (!isDm(ch)) return; // daemon-joined channel not on the ui list: not ours to badge
     channels = [...channels, ch].sort();
@@ -483,6 +504,7 @@ function bwOnLiveMessage(msg) {
 
 let bwMarkReadTimer = null;
 function bwMarkRead(ch, eventId) {
+  if (readOnlyView()) return; // f31: never mark tacitus read as oz
   if (transport !== 'ws' || !bwWs || bwWs.readyState !== 1 || !eventId) return;
   if (bwMarkReadTimer) clearTimeout(bwMarkReadTimer);
   bwMarkReadTimer = setTimeout(() => {
@@ -529,15 +551,45 @@ function bwScheduleReconnect() {
 
 async function bwRefreshMeta() {
   if (!bwToken) return;
-  const { res, data } = await bwFetch('/conversations');
+  const view = viewUserName();
+  const { res, data } = await bwFetch('/conversations?user=' + encodeURIComponent(view));
   if (res.status === 401) { showLogin(); return; }
+  if (view !== viewUserName()) return; // switched mid-flight
   if (data && data.ok) bwApplyConversations(data.conversations);
-  const st = await bwFetch('/status');
+  const st = await bwFetch('/status?user=' + encodeURIComponent(view));
+  if (view !== viewUserName()) return;
   if (st.data && st.data.ok) {
+    if (st.data.user) bwUser = st.data.user;
     renderStatus(bwStatusOf({
       connected: st.data.connected, nick: st.data.nick, server: st.data.server,
     }));
   }
+}
+
+// f31 view switch: default oz; tacitus view is read-only
+// (composer + join hidden, server 403s cross-user writes too).
+function updateViewSwitch() {
+  if (!viewSwitchBtn) return;
+  viewSwitchBtn.hidden = !(authed && transport === 'ws');
+  viewSwitchBtn.textContent = readOnlyView()
+    ? 'view: ' + viewUserName() + ' (read-only)'
+    : 'view: ' + bwUser;
+  composer.hidden = readOnlyView();
+  joinForm.hidden = readOnlyView();
+}
+async function setViewUser(user) {
+  viewUser = (user && user !== bwUser) ? user : null;
+  updateViewSwitch();
+  await bwRefreshMeta();
+  const target = channels.includes(current) ? current
+    : (channels[0] || (readOnlyView() ? null : '#tcpdirect'));
+  if (target) switchChannel(target);
+  else { current = null; logEl.innerHTML = ''; emptyState.hidden = false; renderChannels(); }
+}
+if (viewSwitchBtn) {
+  viewSwitchBtn.addEventListener('click', () => {
+    setViewUser(readOnlyView() ? bwUser : 'tacitus');
+  });
 }
 
 async function bwLoadRecent(ch) {
@@ -550,6 +602,7 @@ async function bwLoadRecent(ch) {
 }
 
 async function bwSweepUnread() {
+  if (readOnlyView()) return; // badges/markers are oz's own
   if (unreadSweepBusy) return;
   unreadSweepBusy = true;
   try {
@@ -988,6 +1041,7 @@ function nearBottom() {
 // get the focus, touch gets the bottom landing without the keyboard
 // popping over the log he just opened.
 function focusComposer() {
+  if (readOnlyView()) return;
   try {
     if (window.matchMedia('(pointer: fine)').matches) msgInput.focus();
   } catch { /* no matchMedia: leave focus alone */ }
@@ -1206,6 +1260,7 @@ async function pollUsers() {
 
 function showLogin() {
   authed = false;
+  viewUser = null;
   bwToken = null;
   bwHelloSeen = false;
   bwLastSeq = 0;
@@ -1221,6 +1276,7 @@ function showLogin() {
   clearPending(); // staged attachments don't survive a logout
   mentionNick = null; // neither does the mention
   stopPolling();
+  updateViewSwitch();
   passcodeInput.focus();
 }
 
@@ -1229,6 +1285,7 @@ function showApp() {
   loginView.hidden = true;
   appView.hidden = false;
   logoutBtn.hidden = false;
+  updateViewSwitch();
   // on a phone the user list starts collapsed — the log is the point,
   // the list is one tap away on the toggle.
   if (window.matchMedia('(max-width: 700px)').matches) {
@@ -1278,6 +1335,7 @@ async function bootstrapWs() {
   if (!bootstrapConvs) bootstrapConvs = new Set(channels);
   const st = await bwFetch('/status');
   if (st.data && st.data.ok) {
+    if (st.data.user) bwUser = st.data.user;
     renderStatus(bwStatusOf({
       connected: st.data.connected, nick: st.data.nick, server: st.data.server,
     }));
@@ -1401,7 +1459,7 @@ function switchChannel(ch) {
   currentNewest = null;
   // opening a conversation is seeing it: the affix clears now, and
   // the history batch baselines last-seen when it lands.
-  if (!document.hidden) unreadCounts[ch] = { n: 0, capped: false };
+  if (!document.hidden && !readOnlyView()) unreadCounts[ch] = { n: 0, capped: false };
   lastId = null;
   lastTs = 0;
   seenIds = new Set();
@@ -1445,6 +1503,10 @@ if ('serviceWorker' in navigator) {
 }
 
 async function sendCurrent(kind, text, channel) {
+  if (readOnlyView()) {
+    setTransientStatus('read-only ' + viewUserName() + ' view — no send-as');
+    return false;
+  }
   if (transport === 'ws') {
     try {
       await bwSend(kind, text, channel || current);
@@ -1563,7 +1625,7 @@ msgInput.addEventListener('input', updateSendState);
 // adding a handler branch without a row here hides it from the
 // picker. keep them in step.
 const SLASH_COMMANDS = [
-  { name: 'ai', usage: '/ai <question>', description: 'ask tacitus — the answer lands in this channel' },
+  { name: 'ai', usage: '/ai <question>', description: 'deprecated — mentions tacitus in this channel instead' },
   { name: 'np', usage: '/np', description: 'now playing' },
   { name: 'me', usage: '/me <action>', description: 'send an action' },
   { name: 'msg', usage: '/msg <nick> <message>', description: 'dm a nick' },
@@ -1795,6 +1857,7 @@ logEl.addEventListener('click', (e) => {
 
 composer.addEventListener('submit', async (e) => {
   e.preventDefault();
+  if (readOnlyView()) return;
   closeSlashPopup();
   if (!current) return;
   if (sendBusy) return; // one send at a time — a second enter mid-upload waits, it doesn't eat the new text
@@ -3167,7 +3230,9 @@ async function runSearch(more) {
   setSearchStatus('searching…');
   try {
     const params = { mode: 'search', q, limit: '50' };
-    if (searchScope === 'current' && current) params.channel = current;
+    // f31: unscoped search is oz's archive; tacitus view searches
+    // the viewed conversation only.
+    if ((searchScope === 'current' || readOnlyView()) && current) params.channel = current;
     if (more && searchBeforeTs !== null) params.before_ts = String(searchBeforeTs);
     const { res, data } = await fetchArchive(params);
     if (res.status === 401) { showLogin(); return; }
