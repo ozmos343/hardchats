@@ -1,6 +1,12 @@
 // bouncer ui — plain js, no framework, no build step.
-// talks only to same-origin /api/bouncer/*, session via HttpOnly cookie.
-// polling: 1750ms while the tab is visible, 10000ms while hidden.
+// f24 transport: ws pubsub + granular reads on the bownser api
+// (api.casuconsulto.click/bownser), token handed off from the
+// same-origin session (memory only). auth/push/upload-token stay
+// same-origin /api/bouncer/* (kv demoted to those + rollback).
+// rollback: ?transport=kv (or localStorage hardchatsTransport=kv)
+// restores the kv polling path exactly as it was; if the token
+// handoff fails at boot the ui falls back to kv on its own and
+// says so in the status line, unless ?transport=ws forced it.
 'use strict';
 
 const API = '/api/bouncer';
@@ -145,6 +151,7 @@ function countUnread(conv, messages) {
 // after=last-seen so the response is just what's new. no backend
 // change — the existing api already answers per conversation.
 async function sweepUnread() {
+  if (transport === 'ws') return bwSweepUnread();
   if (!authed || unreadSweepBusy) return;
   unreadSweepBusy = true;
   try {
@@ -189,6 +196,378 @@ async function api(path, opts) {
   let data = null;
   try { data = await res.json(); } catch { /* non-json body */ }
   return { res, data };
+}
+
+// ------------------------------------------------------- transport --
+// one ui, two transports. everything above the transport line
+// (rendering, unread, menus, uploads, themes) is shared; the
+// functions below are the seam: bootstrap/poll/pollUsers/
+// sweepUnread/sendCurrent/fetchArchive branch on `transport`.
+let transport = 'ws';
+let transportForced = false;
+try {
+  const q = new URLSearchParams(window.location.search).get('transport');
+  const stored = localStorage.getItem('hardchatsTransport');
+  if (q === 'kv' || q === 'ws') { transport = q; transportForced = true; }
+  else if (stored === 'kv' || stored === 'ws') transport = stored;
+} catch { /* defaults stand */ }
+
+let bwToken = null;        // bownser session token, memory only
+let bwApiBase = 'https://api.casuconsulto.click/bownser';
+let bwWsUrl = 'wss://api.casuconsulto.click/bownser/ws';
+let bwServer = 'ircd.chat';
+let bwWs = null;
+let bwLastSeq = 0;
+let bwHelloSeen = false;
+let bwReconnectMs = 1000;
+let bwReconnectTimer = null;
+let bwRefreshTimer = null;
+let bwBootstrapped = false; // unread baseline sweep done (ws mode)
+const bwAcks = new Map();   // client_id -> {resolve, reject}
+const bwMeta = new Map();   // channel -> {topic, dm, ui}
+let bwClientSeq = 0;
+
+function convId(channel) { return 'irc:' + bwServer + ':' + channel; }
+function channelOfConvId(id) {
+  const prefix = 'irc:' + bwServer + ':';
+  return typeof id === 'string' && id.startsWith(prefix) ? id.slice(prefix.length) : null;
+}
+
+async function bwFetch(path) {
+  const res = await fetch(bwApiBase + path, {
+    headers: { Authorization: 'Bearer ' + bwToken },
+  });
+  let data = null;
+  try { data = await res.json(); } catch { /* non-json */ }
+  return { res, data };
+}
+
+// daemon event -> the render shape kv used to store. this is
+// _lib.normalizeEvent moved client-side: privmsg is a message,
+// ts is seconds, system rows carry synthesized display text,
+// echo is direction out. topic stays a system row, never a
+// message from the server name.
+const BW_SYS = new Set(['join', 'part', 'quit', 'nick', 'mode', 'kick', 'topic', 'system']);
+function normalizeDaemonEvent(ev) {
+  if (!ev || typeof ev !== 'object') return null;
+  let type = ev.type === 'privmsg' ? 'message' : ev.type;
+  if (!['message', 'action', 'join', 'part', 'quit', 'nick', 'mode', 'kick', 'topic', 'notice', 'system'].includes(type)) type = 'message';
+  const channel = ev.channel || (type === 'message' || type === 'action' ? ev.nick : null);
+  if (!channel) return null;
+  const ts = Number(ev.ts) > 0 ? (Number(ev.ts) < 1e11 ? Number(ev.ts) * 1000 : Number(ev.ts)) : Date.now();
+  const base = {
+    id: ev.id || ('bw-' + ts + '-' + Math.random().toString(36).slice(2, 8)),
+    ts, type, channel,
+    nick: ev.nick || 'unknown',
+    direction: ev.echo ? 'out' : 'in',
+  };
+  if (BW_SYS.has(type)) {
+    const raw = String(ev.text || '').trim();
+    const target = ev.target || '';
+    let text;
+    if (type === 'join') text = 'joined';
+    else if (type === 'part') text = raw ? 'left (' + raw + ')' : 'left';
+    else if (type === 'quit') text = raw ? 'quit (' + raw + ')' : 'quit';
+    else if (type === 'nick') text = (target || raw) ? 'is now known as ' + (target || raw) : 'changed nick';
+    else if (type === 'mode') text = raw || 'changed modes';
+    else if (type === 'kick') text = target ? (raw ? 'kicked ' + target + ' (' + raw + ')' : 'kicked ' + target) : 'kicked someone';
+    else if (type === 'topic') text = raw ? 'topic: ' + raw : 'topic cleared';
+    else text = raw;
+    if (!text) return null;
+    return Object.assign(base, { text });
+  }
+  const text = String(ev.text == null ? '' : ev.text);
+  if (!text.trim()) return null;
+  const msg = Object.assign(base, {
+    text,
+    prefix: (typeof ev.prefix === 'string' && ev.prefix.length === 1 && '~&@%+'.includes(ev.prefix)) ? ev.prefix : '',
+  });
+  const artLines = sanitizeArtLines(ev.art_lines);
+  if (artLines.length) { msg.art_lines = artLines; msg.is_art = true; }
+  if (Number(ev.burst_count) > 0) msg.burst_count = Math.floor(Number(ev.burst_count));
+  return msg;
+}
+
+function bwStatusOf(status) {
+  if (!status) return null;
+  if (status.server) bwServer = status.server;
+  return {
+    state: status.connected ? 'online' : 'offline',
+    nick: status.nick || null,
+    server: status.server || null,
+    ts: Date.now(),
+  };
+}
+
+function bwApplyConversations(convs) {
+  if (!Array.isArray(convs)) return;
+  const ui = [];
+  for (const c of convs) {
+    if (!c || !c.channel) continue;
+    bwMeta.set(c.channel, { topic: c.topic || '', dm: !!c.dm, ui: !!c.ui });
+    if (c.server) bwServer = c.server;
+    if (c.ui) ui.push(c.channel);
+  }
+  channels = ui.length ? ui.sort() : ['#tcpdirect'];
+  if (current && !channels.includes(current)) channels = [...channels, current].sort();
+  renderChannels();
+}
+
+function bwSendEnvelope(obj) {
+  return new Promise((resolve, reject) => {
+    const clientId = 'hc-' + Date.now().toString(36) + '-' + (++bwClientSeq);
+    const timer = setTimeout(() => {
+      bwAcks.delete(clientId);
+      reject(new Error('send timed out waiting for daemon ack'));
+    }, 15000);
+    bwAcks.set(clientId, {
+      resolve: (v) => { clearTimeout(timer); resolve(v); },
+      reject: (e) => { clearTimeout(timer); reject(e); },
+    });
+    try {
+      bwWs.send(JSON.stringify(Object.assign({ client_id: clientId }, obj)));
+    } catch (e) {
+      bwAcks.delete(clientId);
+      clearTimeout(timer);
+      reject(e);
+    }
+  });
+}
+
+async function bwWaitOpen(ms) {
+  const deadline = Date.now() + ms;
+  while (Date.now() < deadline) {
+    if (bwWs && bwWs.readyState === 1) return true;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  return !!(bwWs && bwWs.readyState === 1);
+}
+
+// one outbound unit over ws. kind: message|action|notice|join|
+// part|close, or control with action. multiline splits per line
+// (the kv api used to do this server-side; irc has no multiline).
+async function bwSend(kind, text, channel, action) {
+  if (!(await bwWaitOpen(5000))) throw new Error('not connected to bownser api');
+  if (kind === 'control') {
+    await bwSendEnvelope({ type: 'control', conversation: convId(channel), action, text: text || '' });
+    return;
+  }
+  if (kind === 'join' || kind === 'part' || kind === 'close') {
+    await bwSendEnvelope({ type: 'control', conversation: convId(channel), action: kind, text: text || '' });
+    return;
+  }
+  const lines = String(text || '').split('\n').map((l) => l.trim()).filter(Boolean);
+  if (!lines.length) throw new Error('text is required');
+  if (lines.length > 20) throw new Error('at most 20 lines per message');
+  for (const line of lines) {
+    if (line.length > 2000) throw new Error('each line is at most 500 chars');
+    await bwSendEnvelope({
+      type: 'message', conversation: convId(channel), text: line,
+      kind: kind === 'action' ? 'action' : kind === 'notice' ? 'notice' : 'privmsg',
+    });
+  }
+}
+
+function bwOnEnvelope(m) {
+  if (!m || typeof m !== 'object') return;
+  if (typeof m.seq === 'number' && m.seq > bwLastSeq) bwLastSeq = m.seq;
+  switch (m.type) {
+    case 'hello': {
+      bwHelloSeen = true;
+      bwReconnectMs = 1000;
+      renderStatus(bwStatusOf(m.status));
+      bwApplyConversations(m.conversations);
+      // other devices' read markers: seed last-seen so badges
+      // agree across phone + laptop.
+      if (m.mark_read) {
+        for (const [id, eventId] of Object.entries(m.mark_read)) {
+          const ch = channelOfConvId(id);
+          if (ch && eventId) bwRemoteMarkRead(ch, eventId);
+        }
+      }
+      break;
+    }
+    case 'event': {
+      const msg = normalizeDaemonEvent(m.event);
+      if (!msg) break;
+      bwOnLiveMessage(msg);
+      break;
+    }
+    case 'users': {
+      const ch = channelOfConvId(m.conversation);
+      if (ch && ch === current) renderUsers({ users: m.users || [], updatedAt: Date.now() });
+      break;
+    }
+    case 'status':
+      renderStatus(bwStatusOf(m.status));
+      break;
+    case 'conversations':
+      bwApplyConversations(m.conversations);
+      break;
+    case 'mark_read': {
+      const ch = channelOfConvId(m.conversation);
+      if (ch && m.event_id) bwRemoteMarkRead(ch, m.event_id);
+      break;
+    }
+    case 'send_state': {
+      if (m.state === 'sent') {
+        const row = logEl.querySelector('[data-client="' + m.client_id + '"]');
+        if (row) row.classList.remove('pending');
+      }
+      break;
+    }
+    case 'ack': {
+      const p = bwAcks.get(m.client_id);
+      if (p) { bwAcks.delete(m.client_id); p.resolve(true); }
+      break;
+    }
+    case 'error': {
+      const p = m.client_id && bwAcks.get(m.client_id);
+      if (p) { bwAcks.delete(m.client_id); p.reject(new Error(m.error || 'daemon refused')); }
+      else if (m.error) setTransientStatus(m.error);
+      break;
+    }
+    case 'resync':
+      // replay gap: state refetch, live tail resumes after.
+      if (current) switchChannel(current);
+      bwRefreshMeta();
+      break;
+    default:
+      break;
+  }
+}
+
+function bwRemoteMarkRead(ch, eventId) {
+  // marker is an event id; without its ts we can only clear the
+  // badge when it names the newest thing we have seen there, or
+  // record it so countUnread slices by position on next sweep.
+  const seen = lastSeen[ch];
+  if (seen && seen.id === eventId) return;
+  lastSeen[ch] = { ts: seen ? seen.ts : 0, id: eventId };
+  saveLastSeen();
+  if (unreadCounts[ch] && unreadCounts[ch].n) {
+    unreadCounts[ch] = { n: 0, capped: false };
+    renderChannels();
+  }
+}
+
+function bwOnLiveMessage(msg) {
+  const ch = msg.channel;
+  if (ch === current) {
+    if (archive.context) return; // held until back-to-live, as kv poll did
+    appendMessages([msg]);
+    if (!document.hidden) bwMarkRead(ch, msg.id);
+    return;
+  }
+  if (!channels.includes(ch)) {
+    if (!isDm(ch)) return; // daemon-joined channel not on the ui list: not ours to badge
+    channels = [...channels, ch].sort();
+  }
+  if (bwBootstrapped && isCountable(msg)) {
+    const c = unreadCounts[ch] || { n: 0, capped: false };
+    c.n++;
+    unreadCounts[ch] = c;
+  }
+  renderChannels();
+}
+
+let bwMarkReadTimer = null;
+function bwMarkRead(ch, eventId) {
+  if (transport !== 'ws' || !bwWs || bwWs.readyState !== 1 || !eventId) return;
+  if (bwMarkReadTimer) clearTimeout(bwMarkReadTimer);
+  bwMarkReadTimer = setTimeout(() => {
+    try {
+      bwWs.send(JSON.stringify({ type: 'mark_read', conversation: convId(ch), event_id: eventId }));
+    } catch { /* reconnect resyncs */ }
+  }, 400);
+}
+
+function bwConnect() {
+  if (!bwToken) return;
+  const url = bwWsUrl + (bwLastSeq ? '?last_seq=' + bwLastSeq : '');
+  let ws;
+  try {
+    ws = new WebSocket(url, ['bownser.bearer', bwToken]);
+  } catch {
+    bwScheduleReconnect();
+    return;
+  }
+  bwWs = ws;
+  ws.onmessage = (e) => {
+    try { bwOnEnvelope(JSON.parse(e.data)); } catch { /* bad envelope */ }
+  };
+  ws.onclose = () => {
+    if (bwWs === ws) bwWs = null;
+    for (const p of bwAcks.values()) p.reject(new Error('connection closed'));
+    bwAcks.clear();
+    if (authed && transport === 'ws') {
+      renderStatus({ state: 'offline', nick: selfNick, server: bwServer, ts: null });
+      bwScheduleReconnect();
+    }
+  };
+  ws.onerror = () => { try { ws.close(); } catch { /* already closed */ } };
+}
+
+function bwScheduleReconnect() {
+  if (bwReconnectTimer) return;
+  bwReconnectTimer = setTimeout(() => {
+    bwReconnectTimer = null;
+    if (authed && transport === 'ws') bwConnect();
+  }, bwReconnectMs);
+  bwReconnectMs = Math.min(bwReconnectMs * 2, 30000);
+}
+
+async function bwRefreshMeta() {
+  if (!bwToken) return;
+  const { res, data } = await bwFetch('/conversations');
+  if (res.status === 401) { showLogin(); return; }
+  if (data && data.ok) bwApplyConversations(data.conversations);
+  const st = await bwFetch('/status');
+  if (st.data && st.data.ok) {
+    renderStatus(bwStatusOf({
+      connected: st.data.connected, nick: st.data.nick, server: st.data.server,
+    }));
+  }
+}
+
+async function bwLoadRecent(ch) {
+  const { res, data } = await bwFetch('/recent?conversation=' +
+    encodeURIComponent(convId(ch)) + '&limit=100');
+  if (res.status === 401) { showLogin(); return; }
+  if (!data || !data.ok || ch !== current) return;
+  const msgs = (data.messages || []).map(normalizeDaemonEvent).filter(Boolean);
+  appendMessages(msgs);
+}
+
+async function bwSweepUnread() {
+  if (unreadSweepBusy) return;
+  unreadSweepBusy = true;
+  try {
+    for (const conv of channels) {
+      if (conv === current) continue;
+      let seen = lastSeen[conv];
+      if (!seen && bootstrapConvs && !bootstrapConvs.has(conv)) {
+        markSeen(conv, sessionStartTs, null);
+        seen = lastSeen[conv];
+      }
+      const { res, data } = await bwFetch('/recent?conversation=' +
+        encodeURIComponent(convId(conv)) + '&limit=200');
+      if (res.status === 401 || !data || !data.ok) continue;
+      const msgs = (data.messages || []).map(normalizeDaemonEvent).filter(Boolean);
+      if (!seen) {
+        const newest = msgs[msgs.length - 1];
+        markSeen(conv, newest ? newest.ts : Date.now(), newest ? newest.id : null);
+        unreadCounts[conv] = { n: 0, capped: false };
+        continue;
+      }
+      if (conv === current) continue;
+      unreadCounts[conv] = countUnread(conv, msgs);
+    }
+  } finally {
+    unreadSweepBusy = false;
+    bwBootstrapped = true;
+  }
+  renderChannels();
 }
 
 function fmtTime(ts) {
@@ -688,6 +1067,23 @@ function renderCommandEcho(text) {
   logEl.scrollTop = logEl.scrollHeight;
 }
 
+// a local system row (bare /topic answer): same dimmed shape as
+// the command echo, no pending id, nothing removes it.
+function renderSystemRow(text) {
+  const row = document.createElement('div');
+  row.className = 'msg sys cmd';
+  const ts = document.createElement('span');
+  ts.className = 'ts';
+  ts.textContent = fmtTime(Date.now());
+  const body = document.createElement('span');
+  body.className = 'body';
+  body.textContent = text;
+  row.append(ts, body);
+  logEl.appendChild(row);
+  emptyState.hidden = true;
+  logEl.scrollTop = logEl.scrollHeight;
+}
+
 function renderChannels() {
   channelList.innerHTML = '';
   if (!channels.length) {
@@ -775,6 +1171,17 @@ function renderUsers(data) {
 
 async function pollUsers() {
   if (!authed || !current || isDm(current)) return; // a privmsg has no user list
+  if (transport === 'ws') {
+    const { res, data } = await bwFetch('/users?conversation=' +
+      encodeURIComponent(convId(current)));
+    if (res.status === 401) { showLogin(); return; }
+    if (!data || !data.ok) {
+      if (data && data.error) userMeta.textContent = 'user list unavailable';
+      return;
+    }
+    renderUsers({ users: data.users, updatedAt: Date.now() });
+    return;
+  }
   const { res, data } = await api('/users?channel=' + encodeURIComponent(current));
   if (res.status === 401) { showLogin(); return; }
   // a transient error keeps the old list; a hard error (400/502) says
@@ -789,6 +1196,12 @@ async function pollUsers() {
 
 function showLogin() {
   authed = false;
+  bwToken = null;
+  bwHelloSeen = false;
+  bwLastSeq = 0;
+  bwBootstrapped = false;
+  if (bwReconnectTimer) { clearTimeout(bwReconnectTimer); bwReconnectTimer = null; }
+  if (bwWs) { const ws = bwWs; bwWs = null; try { ws.close(); } catch { /* closed */ } }
   loginView.hidden = false;
   appView.hidden = true;
   logoutBtn.hidden = true;
@@ -817,6 +1230,61 @@ function showApp() {
 }
 
 async function bootstrap() {
+  if (transport === 'ws') {
+    const ok = await bootstrapWs();
+    if (ok) return;
+    if (transportForced) { showLogin(); return; }
+    // token handoff or api unreachable at boot: kv fallback,
+    // named in the status line once the app is up.
+    transport = 'kv';
+    bootstrapKv().then(() => setTransientStatus(
+      'bownser api unreachable — kv fallback transport (?transport=ws to force)'));
+    return;
+  }
+  return bootstrapKv();
+}
+
+async function bootstrapWs() {
+  let tok;
+  try {
+    tok = await api('/bownser-token');
+  } catch {
+    return false;
+  }
+  if (tok.res.status === 401) { showLogin(); return true; }
+  if (!tok.data || !tok.data.ok || !tok.data.token) return false;
+  bwToken = tok.data.token;
+  if (tok.data.apiBase) bwApiBase = tok.data.apiBase;
+  if (tok.data.wsUrl) bwWsUrl = tok.data.wsUrl;
+  let conv;
+  try {
+    conv = await bwFetch('/conversations');
+  } catch {
+    return false;
+  }
+  if (conv.res.status === 401) { showLogin(); return true; }
+  if (!conv.data || !conv.data.ok) return false;
+  bwApplyConversations(conv.data.conversations);
+  if (!bootstrapConvs) bootstrapConvs = new Set(channels);
+  const st = await bwFetch('/status');
+  if (st.data && st.data.ok) {
+    renderStatus(bwStatusOf({
+      connected: st.data.connected, nick: st.data.nick, server: st.data.server,
+    }));
+  }
+  showApp();
+  if (!current && pendingChannel) {
+    const target = pendingChannel;
+    pendingChannel = null;
+    switchChannel(target);
+  } else if (!current && channels.length) switchChannel(channels[0]);
+  bwConnect();
+  sweepUnread();
+  startPolling();
+  return true;
+}
+
+async function bootstrapKv() {
   const { res, data } = await api('/messages');
   if (res.status === 401 || !data || !data.ok) { showLogin(); return; }
   channels = data.channels || [];
@@ -836,6 +1304,15 @@ async function bootstrap() {
 
 async function poll() {
   if (!authed) return;
+  if (transport === 'ws') {
+    // live tail is the socket; poll is now meta refresh + the
+    // recent load after a switch (historyPending marks it).
+    await bwRefreshMeta();
+    if (current && currentHistoryPending && !archive.context) {
+      await bwLoadRecent(current);
+    }
+    return;
+  }
   const q = current ? `?channel=${encodeURIComponent(current)}&limit=100${lastId ? '&after=' + encodeURIComponent(lastId) : ''}` : '';
   const { res, data } = await api('/messages' + q);
   if (res.status === 401) { showLogin(); return; }
@@ -859,6 +1336,20 @@ async function poll() {
 
 function startPolling() {
   stopPolling();
+  if (transport === 'ws') {
+    // socket carries the live tail; a slow meta/users refresh
+    // covers missed deltas and the status pill's seen-ago.
+    const tick = async () => {
+      try {
+        await bwRefreshMeta();
+        await pollUsers();
+      } finally {
+        pollTimer = setTimeout(tick, document.hidden ? 60000 : 30000);
+      }
+    };
+    pollTimer = setTimeout(tick, 30000);
+    return;
+  }
   const tick = async () => {
     // a single rejected fetch used to kill the loop outright — the
     // setTimeout below never ran, so the page looked alive (old rows
@@ -944,6 +1435,15 @@ if ('serviceWorker' in navigator) {
 }
 
 async function sendCurrent(kind, text, channel) {
+  if (transport === 'ws') {
+    try {
+      await bwSend(kind, text, channel || current);
+      return true;
+    } catch (e) {
+      alert('send failed: ' + (e && e.message ? e.message : 'unknown error'));
+      return false;
+    }
+  }
   const { res, data } = await api('/send', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -955,6 +1455,22 @@ async function sendCurrent(kind, text, channel) {
     return false;
   }
   return true;
+}
+
+// f32 command send: ws mode sends a control event; kv mode sends
+// the slash text and the daemon intercepts it (same execution).
+// returns true when the daemon accepted it.
+async function sendCommand(action, arg, rawText, channel) {
+  if (transport === 'ws') {
+    try {
+      await bwSend('control', arg, channel || current, action);
+      return true;
+    } catch (e) {
+      setTransientStatus(e && e.message ? e.message : 'command failed');
+      return false;
+    }
+  }
+  return sendCurrent('message', rawText, channel);
 }
 
 // ------------------------------------------------- conversation actions --
@@ -1043,6 +1559,22 @@ const SLASH_COMMANDS = [
   { name: 'msg', usage: '/msg <nick> <message>', description: 'dm a nick' },
   { name: 'join', usage: '/join #channel', description: 'join a channel' },
   { name: 'part', usage: '/part [#channel]', description: 'leave this channel, or close this dm' },
+  { name: 'topic', usage: '/topic [new topic]', description: 'show or set the channel topic' },
+  { name: 'op', usage: '/op <nick>', description: 'give channel operator' },
+  { name: 'deop', usage: '/deop <nick>', description: 'take channel operator' },
+  { name: 'voice', usage: '/voice <nick>', description: 'give voice' },
+  { name: 'devoice', usage: '/devoice <nick>', description: 'take voice' },
+  { name: 'kick', usage: '/kick <nick> [reason]', description: 'kick a nick from this channel' },
+  { name: 'ban', usage: '/ban <nick|mask>', description: 'ban a nick or mask' },
+  { name: 'unban', usage: '/unban <nick|mask>', description: 'lift a ban' },
+  { name: 'mode', usage: '/mode [#chan] <+modes> [args]', description: 'set channel or user modes' },
+  { name: 'invite', usage: '/invite <nick> [#chan]', description: 'invite a nick to a channel' },
+  { name: 'whois', usage: '/whois <nick>', description: 'whois a nick — answer lands here' },
+  { name: 'nick', usage: '/nick <newnick>', description: 'change your nick' },
+  { name: 'notice', usage: '/notice <nick> <message>', description: 'send a notice' },
+  { name: 'away', usage: '/away [message]', description: 'mark yourself away' },
+  { name: 'back', usage: '/back', description: 'clear away' },
+  { name: 'quote', usage: '/quote <raw irc line>', description: 'send a raw irc line' },
 ];
 
 const slashPopup = $('slashPopup');
@@ -1329,11 +1861,40 @@ composer.addEventListener('submit', async (e) => {
       else await partChannel(target);
       return;
     }
+    // f32 known commands: control events over ws, slash text over
+    // kv (daemon intercepts either way). dimmed echo, never a
+    // "you: /op" chat row. bare /topic shows the current topic
+    // locally; results (whois/away) land as system rows.
+    if (!body.includes('\n')) {
+      const cmd = body.match(/^\/(op|deop|voice|devoice|kick|ban|unban|mode|invite|whois|nick|notice|away|back|quote|topic)(?:\s+([\s\S]*))?$/i);
+      if (cmd) {
+        const action = cmd[1].toLowerCase();
+        const arg = (cmd[2] || '').trim();
+        if (action === 'topic' && !arg) {
+          const meta = bwMeta.get(channel);
+          renderCommandEcho(body);
+          renderSystemRow('topic: ' + ((meta && meta.topic) || '(no topic set)'));
+          return;
+        }
+        if (await sendCommand(action, arg, body, channel)) renderCommandEcho(body);
+        return;
+      }
+      // // escapes to a literal leading slash chat message.
+      if (body.startsWith('//')) {
+        const text = body.slice(1);
+        if (await sendCurrent('message', text, channel)) {
+          const optimistic = { id: 'local-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8), ts: Date.now(), channel, text, kind: 'message' };
+          pending.push(optimistic);
+          renderPending(optimistic);
+        }
+        return;
+      }
+    }
     // any other single-line slash command (/np, /np true, /foo):
-    // still sent to the outbox exactly as before — the daemon
-    // consumes the ones it knows — but rendered locally as a command
-    // echo (» /np), never as a "you: /np" chat row. /me stays an
-    // action, as before.
+    // still sent exactly as before — the daemon consumes the ones
+    // it knows (/ai, /np), unknown slash is chat — but rendered
+    // locally as a command echo (» /np), never as a "you: /np"
+    // chat row. /me stays an action, as before.
     if (!body.includes('\n') && body.startsWith('/') && !body.startsWith('/me ')) {
       if (await sendCurrent('message', body)) renderCommandEcho(body);
       return;
@@ -1710,19 +2271,12 @@ async function uploadPendingFiles() {
 async function sendFileTexts(items, channel) {
   for (let i = 0; i < items.length; i++) {
     const { entry, text, body } = items[i];
-    const { res, data } = await api('/send', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ channel, text, kind: 'message' }),
-    });
-    if (res.status === 401) {
-      showLogin();
-      for (let j = i; j < items.length; j++) pendingFiles.push(items[j].entry);
-      renderPreview();
-      return;
-    }
-    if (!res.ok || !data || !data.ok) {
-      setUploadStatus('send failed: ' + (data && data.error ? data.error : res.status));
+    if (!(await sendCurrent('message', text, channel))) {
+      if (!authed) {
+        for (let j = i; j < items.length; j++) pendingFiles.push(items[j].entry);
+        renderPreview();
+        return;
+      }
       body.textContent = 'send failed: ' + (entry.file.name || 'file');
       pendingFiles.push(entry);
       continue;
@@ -2401,6 +2955,21 @@ function prependMessages(msgs) {
 }
 
 async function fetchArchive(params) {
+  if (transport === 'ws') {
+    // f23 granular reads replace the kv archive proxy; row shape
+    // is the archive service's either way.
+    if (params.mode === 'search') {
+      const q = new URLSearchParams({ q: params.q, limit: params.limit || '50' });
+      if (params.channel) q.set('conversation', convId(params.channel));
+      if (params.before_ts) q.set('before_ts', params.before_ts);
+      return bwFetch('/search?' + q.toString());
+    }
+    const q = new URLSearchParams({
+      conversation: convId(params.channel), limit: params.limit || '100',
+    });
+    if (params.before_ts) q.set('before_ts', params.before_ts);
+    return bwFetch('/history?' + q.toString());
+  }
   const qs = new URLSearchParams(params).toString();
   return api('/archive?' + qs);
 }
