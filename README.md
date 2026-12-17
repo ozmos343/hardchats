@@ -99,6 +99,23 @@ api). prod = this vercel project.
 secrets are never in git. sensitive-type vercel vars cannot be read
 back; twins live with their counterparties (box/ec2 env files).
 
+## passkey login
+
+webauthn alongside the passcode (passcode stays fallback, unchanged).
+enroll from a logged-in session (settings → enroll passkey); the
+login view offers passkey only when a credential exists server-side.
+rp id is `casuconsulto.click` (env `PASSKEY_RP_ID` overrides), so one
+credential works on hardchats + preview subdomains — preview itself
+is static-only (no api), so enrollment/login ceremonies run against
+prod api origins. credential public keys (jwk) + sign counts live in
+kv `bouncer:passkey:credentials`; challenges are kv-backed,
+single-use, 5-minute expiry. zero-dep verify in
+`api/bouncer/_passkey.js` (es256/ed25519/rs256, attestation `none`).
+credential scope is hardchats login only — not grant signing
+(approve.casuconsulto.click keeps its own rp/keys). when the bownser
+daemon api grows the endpoints, the kv record shape ports as-is;
+that move needs a daemon restart, deliberately not done for this.
+
 ## tests
 
 ```sh
