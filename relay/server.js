@@ -11,8 +11,10 @@
 // /kv/pipeline backed by a json file (HARDCHATS_KV_FILE). point
 // KV_REST_API_URL=http://127.0.0.1:<port>/kv and KV_REST_API_TOKEN
 // at a local random token; handlers cannot tell the difference.
-// command set is exactly what the handlers use: GET SET SADD SREM
-// SMEMBERS LRANGE RPUSH LTRIM LLEN LPOP LREM DEL SCAN. store file
+// command set is exactly what the handlers use: GET SET GETDEL SADD
+// SREM SMEMBERS LRANGE RPUSH LTRIM LLEN LPOP LREM DEL SCAN (SET
+// honors EX/PX, lazily expired on read — passkey challenges rely on
+// both). store file
 // format matches the dec 16 snapshot: {key: {type, value}} with
 // type string|set|list. writes are tmp+rename, debounced 250ms;
 // a crash loses at most the debounce window of rollback-transport
@@ -54,6 +56,11 @@ const ROUTES = {
   '/api/bouncer/push/subscribe': ['push-subscribe'],
   '/api/bouncer/push/unsubscribe': ['push-unsubscribe'],
   '/api/bouncer/bownser-token': ['bownser-token'],
+  '/api/bouncer/passkey/register-options': ['passkey-register-options'],
+  '/api/bouncer/passkey/register': ['passkey-register'],
+  '/api/bouncer/passkey/login-options': ['passkey-login-options'],
+  '/api/bouncer/passkey/login': ['passkey-login'],
+  '/api/bouncer/passkey/status': ['passkey-status'],
 };
 
 // ---------------------------------------------------------------- kv shim
@@ -88,17 +95,43 @@ function rangeOf(list, start, stop) {
   if (a > b || a >= n) return [];
   return list.slice(a, b + 1);
 }
+// a string entry that has not passed its SET EX/PX expiry; an
+// expired one is deleted on the spot (lazy expiry — no sweeper,
+// challenges are the only expiring keys and they are read once).
+function liveString(key) {
+  const e = store[key];
+  if (!e || e.type !== 'string') return null;
+  if (e.exp && e.exp <= Date.now()) {
+    delete store[key];
+    scheduleSave();
+    return null;
+  }
+  return e;
+}
 function kvCommand(cmd) {
   const [name, ...args] = cmd.map((a) => (typeof a === 'string' ? a : String(a)));
   const key = args[0];
   switch (name.toUpperCase()) {
     case 'PING': return 'PONG';
     case 'GET': {
-      const e = store[key];
-      return e && e.type === 'string' ? e.value : null;
+      const e = liveString(key);
+      return e ? e.value : null;
+    }
+    case 'GETDEL': {
+      const e = liveString(key);
+      if (!e) return null;
+      delete store[key];
+      scheduleSave();
+      return e.value;
     }
     case 'SET': {
-      store[key] = { type: 'string', value: args[1] };
+      const e = { type: 'string', value: args[1] };
+      for (let i = 2; i < args.length - 1; i++) {
+        const opt = args[i].toUpperCase();
+        if (opt === 'EX') e.exp = Date.now() + Number(args[i + 1]) * 1000;
+        else if (opt === 'PX') e.exp = Date.now() + Number(args[i + 1]);
+      }
+      store[key] = e;
       scheduleSave();
       return 'OK';
     }

@@ -8,7 +8,8 @@
 // dispatches to them by the route param. the public urls never change:
 // /api/bouncer/ingest, /messages, /users, /send, /outbox, /ack, /auth,
 // /status, /archive, /prune, /push/config, /push/subscribe,
-// /push/unsubscribe all still
+// /push/unsubscribe, /passkey/{register-options,register,login-options,
+// login,status} all still
 // answer at their own urls, so the daemon and the ui need no changes.
 // /api/bouncer/push/test is gone entirely (removed dec 9, 2026 —
 // oz: not necessary): it 404s now, and the ui no longer offers it.
@@ -21,6 +22,10 @@
 // what the first router deploy did (dec 9, 2026). do not "simplify"
 // this into a dynamic require.
 const lib = require('./_lib');
+// one handler, five routes: _passkey.js dispatches on the route
+// suffix (passkey-register, passkey-login, ...). the require is
+// still a literal, so the bundler sees it like every other handler.
+const passkey = require('./_passkey');
 
 const HANDLERS = {
   ack: require('./_ack'),
@@ -37,6 +42,11 @@ const HANDLERS = {
   'push-config': require('./_push-config'),
   'push-subscribe': require('./_push-subscribe'),
   'push-unsubscribe': require('./_push-unsubscribe'),
+  'passkey-register-options': passkey,
+  'passkey-register': passkey,
+  'passkey-login-options': passkey,
+  'passkey-login': passkey,
+  'passkey-status': passkey,
 };
 
 module.exports = async (req, res) => {
