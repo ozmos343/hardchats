@@ -1278,6 +1278,7 @@ function showLogin() {
   dismissGhost(); dismissReply(); completeEnabled = false; completeToggle.checked = false;
   stopPolling();
   updateViewSwitch();
+  refreshPasskeyUi();
   passcodeInput.focus();
 }
 
@@ -1295,6 +1296,7 @@ function showApp() {
   }
   focusComposer();
   initPush();
+  refreshPasskeyUi();
 }
 
 async function bootstrap() {
@@ -3077,6 +3079,131 @@ loginForm.addEventListener('submit', async (e) => {
 logoutBtn.addEventListener('click', async () => {
   await api('/auth', { method: 'DELETE' });
   showLogin();
+});
+
+// ---------------------------------------------------------- passkey --
+// webauthn login alongside the passcode (oz, dec 17, 2026: passkey
+// everywhere a passcode is required, passcode stays fallback).
+// enroll from a logged-in session (settings), log in with the
+// passkey when one exists. rp id is casuconsulto.click server-side,
+// so one credential works on hardchats + preview subdomains; the
+// public key lives server-side (kv), challenges single-use there.
+// every failure here leaves the passcode path untouched.
+const passkeyLoginBtn = $('passkeyLoginBtn');
+const passkeyEnrollBtn = $('passkeyEnrollBtn');
+const passkeyStatus = $('passkeyStatus');
+function b64urlToBuf(s) {
+  const b64 = String(s).replace(/-/g, '+').replace(/_/g, '/');
+  const pad = b64.length % 4 ? '='.repeat(4 - (b64.length % 4)) : '';
+  const bin = atob(b64 + pad);
+  const buf = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) buf[i] = bin.charCodeAt(i);
+  return buf.buffer;
+}
+function bufToB64url(buf) {
+  const bytes = new Uint8Array(buf);
+  let bin = '';
+  for (const b of bytes) bin += String.fromCharCode(b);
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+function passkeySupported() {
+  return Boolean(window.PublicKeyCredential && navigator.credentials);
+}
+async function refreshPasskeyUi() {
+  if (!passkeySupported()) {
+    if (passkeyStatus) passkeyStatus.textContent = 'passkey: not supported in this browser';
+    if (passkeyEnrollBtn) passkeyEnrollBtn.disabled = true;
+    return;
+  }
+  // login button shows only when a credential exists server-side;
+  // login-options is unauthenticated and says available:false when
+  // none enrolled (and mints no challenge then).
+  try {
+    const { data } = await api('/passkey/login-options', { method: 'POST' });
+    if (passkeyLoginBtn) passkeyLoginBtn.hidden = !(data && data.available);
+  } catch { if (passkeyLoginBtn) passkeyLoginBtn.hidden = true; }
+  if (authed && passkeyStatus) {
+    try {
+      const { data } = await api('/passkey/status');
+      passkeyStatus.textContent = data && data.ok
+        ? 'passkey: ' + data.count + ' enrolled'
+        : 'passkey: status unavailable';
+    } catch { passkeyStatus.textContent = 'passkey: status unavailable'; }
+  }
+}
+if (passkeyLoginBtn) passkeyLoginBtn.addEventListener('click', async () => {
+  loginError.hidden = true;
+  passkeyLoginBtn.disabled = true;
+  try {
+    const { data } = await api('/passkey/login-options', { method: 'POST' });
+    if (!data || !data.available) throw new Error('no passkey enrolled');
+    const pk = data.publicKey;
+    pk.challenge = b64urlToBuf(pk.challenge);
+    pk.allowCredentials = (pk.allowCredentials || []).map((c) => ({
+      type: 'public-key', id: b64urlToBuf(c.id),
+    }));
+    const cred = await navigator.credentials.get({ publicKey: pk });
+    if (!cred) throw new Error('no credential returned');
+    const { res, data: out } = await api('/passkey/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        challenge_id: data.challenge_id,
+        credential: {
+          id: bufToB64url(cred.rawId),
+          response: {
+            authenticatorData: bufToB64url(cred.response.authenticatorData),
+            clientDataJSON: bufToB64url(cred.response.clientDataJSON),
+            signature: bufToB64url(cred.response.signature),
+          },
+        },
+      }),
+    });
+    if (res.ok && out && out.ok) { current = null; bootstrap(); return; }
+    throw new Error('passkey login refused');
+  } catch {
+    loginError.textContent = 'passkey login failed — passcode still works.';
+    loginError.hidden = false;
+  } finally {
+    passkeyLoginBtn.disabled = false;
+  }
+});
+if (passkeyEnrollBtn) passkeyEnrollBtn.addEventListener('click', async () => {
+  passkeyEnrollBtn.disabled = true;
+  try {
+    const { res, data } = await api('/passkey/register-options', { method: 'POST' });
+    if (!res.ok || !data || !data.ok) throw new Error('options refused');
+    const pk = data.publicKey;
+    pk.challenge = b64urlToBuf(pk.challenge);
+    pk.user.id = b64urlToBuf(pk.user.id);
+    pk.excludeCredentials = (pk.excludeCredentials || []).map((c) => ({
+      type: 'public-key', id: b64urlToBuf(c.id),
+    }));
+    if (passkeyStatus) passkeyStatus.textContent = 'passkey: approve on your device…';
+    const cred = await navigator.credentials.create({ publicKey: pk });
+    if (!cred) throw new Error('no credential returned');
+    const { res: res2, data: out } = await api('/passkey/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        challenge_id: data.challenge_id,
+        credential: {
+          id: bufToB64url(cred.rawId),
+          response: {
+            attestationObject: bufToB64url(cred.response.attestationObject),
+            clientDataJSON: bufToB64url(cred.response.clientDataJSON),
+          },
+        },
+      }),
+    });
+    if (!res2.ok || !out || !out.ok) throw new Error('register refused');
+    if (passkeyStatus) passkeyStatus.textContent = 'passkey: ' + out.count + ' enrolled';
+    refreshPasskeyUi();
+  } catch {
+    if (passkeyStatus) passkeyStatus.textContent = 'passkey: enrollment failed — passcode unchanged';
+  } finally {
+    passkeyEnrollBtn.disabled = false;
+  }
 });
 
 // settings panel (⚙ in the header): holds the shared theme selector

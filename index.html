@@ -220,6 +220,10 @@ try{var d=document.documentElement;if(document.cookie.indexOf('casu-theme=')<0){
   <div id="settingsPanel" class="settings" hidden>
     <div id="theme-selector"><p class="note">theme selector loading…</p></div>
     <label class="complete-toggle"><input id="completeToggle" type="checkbox"> typing autocomplete — ghost text + whole-reply suggestions in your own voice (local model, off by default; tab accepts ghost, ✦ reply / ctrl+. suggests a reply and ctrl+. again or “use reply” accepts it — it never sends)</label>
+    <div class="passkey-row">
+      <button id="passkeyEnrollBtn" type="button">enroll passkey</button>
+      <span id="passkeyStatus" class="note">passkey: checking…</span>
+    </div>
     <p class="note">a theme is a whole look — the font follows it unless you lock one, and the palette is the color scheme inside it, remembered per theme. the selector is the shared casuconsulto.click one, so your pick is remembered across the whole site; fonts stay self-hosted here. the symbols font sits behind every other font, so nerd glyphs render in any of them.</p>
   </div>
 
@@ -249,6 +253,7 @@ try{var d=document.documentElement;if(document.cookie.indexOf('casu-theme=')<0){
       <label for="passcode">passcode</label>
       <input id="passcode" type="password" autocomplete="current-password" placeholder="••••••••" required>
       <button type="submit">open the bouncer</button>
+      <button id="passkeyLoginBtn" type="button" hidden>log in with passkey</button>
       <p id="loginError" class="error" role="alert" hidden>wrong passcode.</p>
     </form>
     <p class="hint">the passcode lives in the server env as <code>BOUNCER_UI_PASSCODE_HASH</code>. nothing here is stored in the browser except the session cookie.</p>

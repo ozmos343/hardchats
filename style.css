@@ -571,6 +571,8 @@ code { font-family: var(--mono); color: var(--amber); font-size: 12px; }
 }
 .complete-toggle { display: flex; align-items: center; gap: 6px; padding: 8px 4px; color: var(--muted); font-size: 12.5px; cursor: pointer; }
 .complete-toggle input { accent-color: var(--green); }
+.passkey-row { display: flex; align-items: center; gap: 10px; padding: 8px 4px; flex-wrap: wrap; }
+.passkey-row .note { padding: 0; }
 /* staged attachments: messenger-style preview strip above the input.
    images get a thumbnail, video a first frame, audio a rough waveform
    above the filename chip (chip alone when the browser can't decode
