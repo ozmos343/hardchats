@@ -342,6 +342,19 @@ const server = http.createServer((req, res) => {
       }
     });
   }
+  if (url.pathname === '/api/bouncer/.deploy-token' && req.method === 'GET') {
+    // deployment-driver proof nonce (public, grants nothing): the
+    // driver writes <remote_dir>/.deploy-token and fetches it back
+    // through this route to call a service deploy successful.
+    return fs.readFile(path.join(ROOT, '.deploy-token'), 'utf8', (err, text) => {
+      if (err) {
+        res.writeHead(404, { 'Content-Type': 'text/plain', 'Cache-Control': 'no-store' });
+        return res.end('not found');
+      }
+      res.writeHead(200, { 'Content-Type': 'text/plain', 'Cache-Control': 'no-store' });
+      res.end(text);
+    });
+  }
   if (url.pathname.startsWith('/api/bouncer/') || url.pathname === '/api/bouncer') {
     return handleApi(req, res, url);
   }
