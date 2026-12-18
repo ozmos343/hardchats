@@ -170,6 +170,42 @@ function call(server, method, path, headers, body) {
   r = await call(server, 'GET', '/harness/health', asDeck);
   assert.strictEqual(r.status, 200);
   assert.strictEqual(r.headers['access-control-allow-origin'], undefined);
+  // toy login: POST /harness/auth (dec 18 2026). passcode env set
+  // here, not at top, so earlier checks run exactly as before.
+  process.env.BOUNCER_UI_PASSCODE = 'test-passcode-123';
+  const toyOrigin = { Origin: 'https://suno-art-dice.toys.casuconsulto.click',
+    'Content-Type': 'application/json' };
+  // preflight answers without auth, allowlisted origin only
+  r = await call(server, 'OPTIONS', '/harness/auth',
+    { Origin: toyOrigin.Origin, 'Access-Control-Request-Method': 'POST' });
+  assert.strictEqual(r.status, 204);
+  assert.strictEqual(r.headers['access-control-allow-origin'], toyOrigin.Origin);
+  // no / disallowed origin: 403, token never leaves the allowlist
+  for (const h of [{ 'Content-Type': 'application/json' },
+                   { Origin: 'https://evil.example', 'Content-Type': 'application/json' }]) {
+    r = await call(server, 'POST', '/harness/auth', h,
+      JSON.stringify({ passcode: 'test-passcode-123' }));
+    assert.strictEqual(r.status, 403);
+    assert.strictEqual(r.headers['access-control-allow-origin'], undefined);
+  }
+  // wrong passcode: generic 401, readable cross-origin
+  r = await call(server, 'POST', '/harness/auth', toyOrigin,
+    JSON.stringify({ passcode: 'wrong' }));
+  assert.strictEqual(r.status, 401);
+  assert.strictEqual(JSON.parse(r.body).error.code, 'unauthorized');
+  assert.strictEqual(r.headers['access-control-allow-origin'], toyOrigin.Origin);
+  // right passcode: session token in body, verifies, works as bearer
+  r = await call(server, 'POST', '/harness/auth', toyOrigin,
+    JSON.stringify({ passcode: 'test-passcode-123' }));
+  assert.strictEqual(r.status, 200);
+  const login = JSON.parse(r.body);
+  assert.strictEqual(login.ok, true);
+  assert.ok(login.exp > Date.now());
+  assert.ok(lib.verifySession(login.token));
+  r = await call(server, 'GET', '/harness/health',
+    { Authorization: `Bearer ${login.token}` });
+  assert.strictEqual(r.status, 200);
+  delete process.env.BOUNCER_UI_PASSCODE;
   // timeout -> 504 with elapsed
   process.env.HARNESS_TIMEOUT_MS = '300';
   upstreamMode = 'hang';

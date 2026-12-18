@@ -49,14 +49,28 @@
 // X-Prompt-Local-First (true|1) -> X-Harness-Local-First: true.
 //
 // cors (oz approved dec 18 2026): browser toys call this route
-// cross-origin with a bearer token oz pastes (localStorage), so
-// preflight must answer without auth and actual responses (success
-// AND error, so the browser can read the failure) carry
-// access-control-allow-origin — for an exact allowlist only, no
-// wildcard: the suno-art-dice toy origin and its github pages
-// mirror. auth/caps unchanged: cors is not a credential, POST
-// still requires the bearer. allow-methods is POST, OPTIONS (the
-// toy surface); GET health/models stay non-browser routes.
+// cross-origin, so preflight must answer without auth and actual
+// responses (success AND error, so the browser can read the
+// failure) carry access-control-allow-origin — for an exact
+// allowlist only, no wildcard: the suno-art-dice toy origin and
+// its github pages mirror. auth/caps unchanged: cors is not a
+// credential, completions still require the bearer. allow-methods
+// is POST, OPTIONS (the toy surface); GET health/models stay
+// non-browser routes.
+//
+// POST /harness/auth (dec 18 2026, oz: "how do i get my bearer
+// token lol" — paste-token was bad ux): the toy login. body
+// {passcode} -> 200 {ok, token, exp}, the same session token
+// _auth.js mints as an HttpOnly cookie, returned in the body
+// because the cookie can never reach this route from a toy
+// origin (host-only, Path=/api/bouncer, SameSite=Strict; harness
+// is /harness on the api host). token-in-body is scoped to the
+// cors allowlist origins only (other origins: 403, no oracle
+// beyond that), attempts are capped with the completions caps
+// (per source ip), wrong passcode is the same generic 401.
+// passkey login is not wired here: the passkey routes are not
+// deployed on this host yet (404 live dec 18), so there is no
+// credential store this relay can verify against.
 //
 // errors are openai-shaped {error:{message,type,code,...}}, never
 // fake success: 401 unauthorized (no detail), 413 body_too_large,
@@ -262,7 +276,48 @@ const ROUTES = {
   'GET /harness/v1/models': '/v1/models',
   'POST /harness/v1/chat/completions': '/v1/chat/completions',
 };
-const KNOWN_PATHS = new Set(Object.keys(ROUTES).map((k) => k.split(' ')[1]));
+const KNOWN_PATHS = new Set([
+  ...Object.keys(ROUTES).map((k) => k.split(' ')[1]),
+  '/harness/auth',
+]);
+
+// toy login: passcode -> session token in body (see header).
+// allowlisted origins only; attempt-capped per source ip.
+async function handleAuth(req, res, cfg, origin) {
+  if (!origin) return sendError(res, 403, 'forbidden', 'forbidden');
+  const ip = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || '')
+    .split(',')[0].trim();
+  const key = 'auth:' + ip;
+  const cap = checkCaps(key, cfg, Date.now());
+  if (cap) {
+    return sendError(res, 429, cap.code,
+      `${cap.code}: ${cap.limit} attempts per ${cap.window}`,
+      { limit: cap.limit, window: cap.window });
+  }
+  recordDispatch(key, Date.now());
+  let raw;
+  try {
+    raw = await readBody(req, 4096);
+  } catch {
+    return sendError(res, 400, 'bad_request', 'could not read request body');
+  }
+  let payload;
+  try {
+    payload = JSON.parse(raw.toString('utf8'));
+  } catch {
+    return sendError(res, 400, 'bad_request', 'request body is not json');
+  }
+  if (!payload || !lib.passcodeMatches(payload.passcode)) {
+    return sendError(res, 401, 'unauthorized', 'unauthorized');
+  }
+  const exp = Date.now() + lib.SESSION_TTL_MS;
+  const token = lib.signSession(exp);
+  res.writeHead(200, {
+    'Content-Type': 'application/json',
+    'Cache-Control': 'no-store',
+  });
+  return res.end(JSON.stringify({ ok: true, token, exp }));
+}
 
 async function handleHarness(req, res, url) {
   const cfg = config();
@@ -286,6 +341,13 @@ async function handleHarness(req, res, url) {
     }
     res.writeHead(204);
     return res.end();
+  }
+  if (url.pathname === '/harness/auth') {
+    if (req.method !== 'POST') {
+      res.setHeader('Allow', 'POST');
+      return sendError(res, 405, 'method_not_allowed', 'method not allowed');
+    }
+    return handleAuth(req, res, cfg, origin);
   }
   const key = authKey(req);
   if (!key) return sendError(res, 401, 'unauthorized', 'unauthorized');
