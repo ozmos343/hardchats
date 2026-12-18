@@ -48,6 +48,16 @@
 // anything else dropped) -> X-Harness-Routing-Class, and
 // X-Prompt-Local-First (true|1) -> X-Harness-Local-First: true.
 //
+// cors (oz approved dec 18 2026): browser toys call this route
+// cross-origin with a bearer token oz pastes (localStorage), so
+// preflight must answer without auth and actual responses (success
+// AND error, so the browser can read the failure) carry
+// access-control-allow-origin — for an exact allowlist only, no
+// wildcard: the suno-art-dice toy origin and its github pages
+// mirror. auth/caps unchanged: cors is not a credential, POST
+// still requires the bearer. allow-methods is POST, OPTIONS (the
+// toy surface); GET health/models stay non-browser routes.
+//
 // errors are openai-shaped {error:{message,type,code,...}}, never
 // fake success: 401 unauthorized (no detail), 413 body_too_large,
 // 429 rate_cap|daily_cap naming the cap, 400 bad_request /
@@ -127,6 +137,19 @@ function recordDispatch(key, now) {
   const hits = minuteHits.get(key) || [];
   hits.push(now);
   minuteHits.set(key, hits);
+}
+
+// ------------------------------------------------------------- cors ---
+const CORS_ORIGINS = new Set([
+  'https://suno-art-dice.toys.casuconsulto.click',
+  'https://ozmos343.github.io',
+]);
+
+// returns the allowlisted origin or null. exact match only: no
+// wildcard, no suffix matching, no other origins.
+function corsOrigin(req) {
+  const origin = req.headers.origin;
+  return origin && CORS_ORIGINS.has(origin) ? origin : null;
 }
 
 // ------------------------------------------------------------- http ---
@@ -243,6 +266,27 @@ const KNOWN_PATHS = new Set(Object.keys(ROUTES).map((k) => k.split(' ')[1]));
 
 async function handleHarness(req, res, url) {
   const cfg = config();
+  // cors headers ride every response to an allowlisted origin
+  // (setHeader survives the later writeHead calls); disallowed or
+  // absent origins get nothing, exactly as before.
+  const origin = corsOrigin(req);
+  if (origin) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Vary', 'Origin');
+  }
+  // preflight: no auth (browsers send it credential-free), known
+  // paths only. disallowed origin still gets a bare 204 — without
+  // access-control-allow-origin the browser blocks it, which is
+  // the enforcement.
+  if (req.method === 'OPTIONS' && KNOWN_PATHS.has(url.pathname)) {
+    if (origin) {
+      res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'authorization, content-type');
+      res.setHeader('Access-Control-Max-Age', '86400');
+    }
+    res.writeHead(204);
+    return res.end();
+  }
   const key = authKey(req);
   if (!key) return sendError(res, 401, 'unauthorized', 'unauthorized');
   if (!KNOWN_PATHS.has(url.pathname)) {

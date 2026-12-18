@@ -130,6 +130,46 @@ function call(server, method, path, headers, body) {
   assert.strictEqual(r.status, 503);
   assert.strictEqual(JSON.parse(r.body).error.code, 'providers_exhausted');
   upstreamMode = 'ok';
+  // cors (dec 18 2026): exact allowlist, preflight without auth,
+  // headers on success + error, auth unchanged.
+  for (const origin of ['https://suno-art-dice.toys.casuconsulto.click',
+                        'https://ozmos343.github.io']) {
+    r = await call(server, 'OPTIONS', '/harness/v1/chat/completions',
+      { Origin: origin, 'Access-Control-Request-Method': 'POST',
+        'Access-Control-Request-Headers': 'authorization, content-type' });
+    assert.strictEqual(r.status, 204);
+    assert.strictEqual(r.headers['access-control-allow-origin'], origin);
+    assert.strictEqual(r.headers['access-control-allow-methods'], 'POST, OPTIONS');
+    assert.strictEqual(r.headers['access-control-allow-headers'],
+      'authorization, content-type');
+  }
+  // disallowed origin: preflight gets no acao, actual gets none either
+  r = await call(server, 'OPTIONS', '/harness/v1/chat/completions',
+    { Origin: 'https://evil.example', 'Access-Control-Request-Method': 'POST' });
+  assert.strictEqual(r.headers['access-control-allow-origin'], undefined);
+  r = await call(server, 'POST', '/harness/v1/chat/completions',
+    { Origin: 'https://evil.example' }, completion);
+  assert.strictEqual(r.status, 401);
+  assert.strictEqual(r.headers['access-control-allow-origin'], undefined);
+  // allowlisted origin, no/invalid token: still 401, but readable
+  for (const h of [{}, { Authorization: 'Bearer nope' }]) {
+    r = await call(server, 'POST', '/harness/v1/chat/completions',
+      Object.assign({ Origin: 'https://ozmos343.github.io' }, h), completion);
+    assert.strictEqual(r.status, 401);
+    assert.strictEqual(r.headers['access-control-allow-origin'],
+      'https://ozmos343.github.io');
+  }
+  // allowlisted origin, valid token: success carries acao
+  r = await call(server, 'POST', '/harness/v1/chat/completions',
+    Object.assign({ Origin: 'https://suno-art-dice.toys.casuconsulto.click',
+      'Content-Type': 'application/json' }, asDeck), completion);
+  assert.strictEqual(r.status, 200);
+  assert.strictEqual(r.headers['access-control-allow-origin'],
+    'https://suno-art-dice.toys.casuconsulto.click');
+  // no origin header: unchanged, no cors headers
+  r = await call(server, 'GET', '/harness/health', asDeck);
+  assert.strictEqual(r.status, 200);
+  assert.strictEqual(r.headers['access-control-allow-origin'], undefined);
   // timeout -> 504 with elapsed
   process.env.HARNESS_TIMEOUT_MS = '300';
   upstreamMode = 'hang';
