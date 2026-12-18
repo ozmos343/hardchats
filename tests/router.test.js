@@ -1,5 +1,5 @@
-// router consolidation checks (dec 11, 2026): one function, every public
-// url rewritten to it, dispatch reaches the real handler, unknown routes
+// router consolidation checks (dec 11, 2026; relay table dec 18):
+// every public url routed, dispatch reaches the real handler, unknown routes
 // 404. run: node --test tests/router.test.js
 'use strict';
 const test = require('node:test');
@@ -34,13 +34,14 @@ test('only router.js is a function (handlers are _-prefixed)', () => {
   assert.deepStrictEqual(fns, ['router.js']);
 });
 
-test('vercel.json rewrites every public url to the router', () => {
-  const cfg = JSON.parse(fs.readFileSync(path.join(ROOT, 'vercel.json'), 'utf8'));
-  const bySource = Object.fromEntries(
-    (cfg.rewrites || []).map((r) => [r.source, r.destination]));
+test('relay route table maps every public url to its route', () => {
+  // dec 18 2026 (sweep item 8): vercel.json + middleware.js
+  // retired; relay/server.js ROUTES is the canonical table.
+  const relay = fs.readFileSync(path.join(ROOT, 'relay', 'server.js'), 'utf8');
   for (const [route, url] of ROUTES)
-    assert.strictEqual(bySource[url],
-      '/api/bouncer/router' + '?route=' + route, url);
+    assert.ok(relay.includes("'" + url + "': ['" + route + "'"), url);
+  assert.ok(!fs.existsSync(path.join(ROOT, 'vercel.json')), 'vercel.json gone');
+  assert.ok(!fs.existsSync(path.join(ROOT, 'middleware.js')), 'middleware.js gone');
 });
 
 test('unknown route 404s', async () => {

@@ -1,12 +1,17 @@
 // api/bouncer/_lib.js — shared helpers for the bouncer api.
-// zero dependencies: kv goes through the upstash rest api with global fetch,
-// so there is no persistent tcp socket anywhere in serverless (per spec),
-// and no npm install step. works with vercel kv (KV_REST_API_*) or a plain
-// upstash redis database (UPSTASH_REDIS_REST_*).
+// zero dependencies. storage (dec 18 2026, sweep item 8): direct
+// sqlite store in-process (_store.js) when HARDCHATS_DB_FILE is
+// set — that is the live relay shape. the upstash-rest path below
+// remains only as the unset-env fallback (rollback / legacy
+// hosts); canonical no longer runs it, and the relay's loopback
+// kv shim is retired.
 //
 // env:
-//   KV_REST_API_URL / UPSTASH_REDIS_REST_URL
-//   KV_REST_API_TOKEN / UPSTASH_REDIS_REST_TOKEN
+//   HARDCHATS_DB_FILE       — sqlite store file (live path)
+//   HARDCHATS_KV_FILE       — legacy json, imported once into an
+//                             empty db, then left as backup
+//   KV_REST_API_URL / UPSTASH_REDIS_REST_URL       (fallback only)
+//   KV_REST_API_TOKEN / UPSTASH_REDIS_REST_TOKEN   (fallback only)
 //   BOUNCER_API_TOKEN        — daemon bearer token
 //   BOUNCER_MCP_TOKEN        — casu-mcp bearer (messages/send/status
 //                              via mcp.casuconsulto.click/bouncer;
@@ -54,15 +59,33 @@ function kvConfig() {
   return { url, token };
 }
 
+// direct sqlite store, opened lazily on first use so hosts
+// without HARDCHATS_DB_FILE never load node:sqlite.
+let store = null;
+function directStore() {
+  const file = process.env.HARDCHATS_DB_FILE || '';
+  if (!file) return null;
+  if (!store) {
+    store = require('./_store');
+    store.open(file, process.env.HARDCHATS_KV_FILE || null);
+  }
+  return store;
+}
+
 function kvConfigured() {
+  if (process.env.HARDCHATS_DB_FILE) return true;
   const { url, token } = kvConfig();
   return Boolean(url && token);
 }
 
-// run one or more redis commands via the rest pipeline endpoint.
-// commands: array of arrays, e.g. [['SADD','bouncer:channels','#x'],['GET','bouncer:status']]
-// returns the array of `result` values, in order.
+// run one or more commands. direct store: in-process, one
+// transaction. fallback: redis commands via the rest pipeline
+// endpoint. commands: array of arrays, e.g.
+// [['SADD','bouncer:channels','#x'],['GET','bouncer:status']]
+// returns the array of result values, in order.
 async function kvPipeline(commands) {
+  const direct = directStore();
+  if (direct) return direct.pipeline(commands);
   const { url, token } = kvConfig();
   if (!url || !token) throw Object.assign(new Error('kv not configured'), { status: 503 });
   const res = await fetch(`${url}/pipeline`, {
@@ -79,6 +102,22 @@ async function kvPipeline(commands) {
 async function kv(...command) {
   const [result] = await kvPipeline([command]);
   return result;
+}
+
+// long-poll support (outbox push): generation snapshot before a
+// read, then wait for that key to change. fallback hosts have no
+// notification channel, so wait resolves false immediately and
+// callers degrade to plain polling — never a busy loop, because
+// the daemon measures how long the request actually held.
+function kvGeneration(key) {
+  const direct = directStore();
+  return direct ? direct.generation(key) : 0;
+}
+
+async function kvWait(key, gen, ms) {
+  const direct = directStore();
+  if (!direct) return false;
+  return direct.waitFor(key, gen, ms);
 }
 
 // ---------------------------------------------------------------- http ---
@@ -482,7 +521,7 @@ module.exports = {
   MAX_HISTORY, MAX_TEXT, MAX_TEXT_RAW, MAX_ART_LINES, MAX_ART_LINE, MAX_ART_TOTAL, MAX_BURST_COUNT,
   MAX_EVENTS_PER_INGEST, MAX_USERS_PER_CHANNEL, MAX_LINES_PER_SEND, SESSION_TTL_MS,
   UI_CHANNELS_KEY, DEFAULT_CHANNEL,
-  kv, kvPipeline, kvConfigured,
+  kv, kvPipeline, kvConfigured, kvGeneration, kvWait,
   sendJson, sendError, readJson, queryOf,
   timingSafeEqual, parseCookies, signSession, verifySession,
   sessionCookie, clearSessionCookie, isHttps,

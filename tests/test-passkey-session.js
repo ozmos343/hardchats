@@ -4,7 +4,7 @@
 // the ui cookie. covers: valid token -> cookie + ok, bownser-shaped
 // token (with user claim) accepted, tampered/expired/garbage ->
 // 401 with no cookie, wrong method -> 405, and the retired kv
-// verifier routes are gone from router + vercel rewrites + relay.
+// verifier routes are gone from router + relay.
 //
 // usage: node tests/test-passkey-session.js   (exit 0 = all pass)
 'use strict';
@@ -96,15 +96,13 @@ function bownserToken(exp, user) {
     !fs.existsSync(path.join(HC, 'api', 'bouncer', '_passkey.js')));
   const routerSrc = fs.readFileSync(
     path.join(HC, 'api', 'bouncer', 'router.js'), 'utf8');
-  const vercel = fs.readFileSync(path.join(HC, 'vercel.json'), 'utf8');
   const relay = fs.readFileSync(path.join(HC, 'relay', 'server.js'), 'utf8');
   for (const dead of ['passkey-register', 'passkey-login', 'passkey-status']) {
     check('router drops ' + dead, !routerSrc.includes(dead));
-    check('vercel drops ' + dead, !vercel.includes(dead));
     check('relay drops ' + dead, !relay.includes(dead));
   }
   check('router has passkey-session', routerSrc.includes("'passkey-session'"));
-  check('vercel has passkey/session', vercel.includes('/api/bouncer/passkey/session'));
+  check('vercel.json retired', !fs.existsSync(path.join(HC, 'vercel.json')));
   check('relay has passkey/session', relay.includes('/api/bouncer/passkey/session'));
 
   // client points at bownser, not the retired routes
