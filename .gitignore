@@ -4,3 +4,6 @@
 !.env.example
 node_modules/
 .deploy-token
+.vercel
+.env*
+__pycache__/
