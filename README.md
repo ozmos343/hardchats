@@ -102,19 +102,26 @@ back; twins live with their counterparties (box/ec2 env files).
 ## passkey login
 
 webauthn alongside the passcode (passcode stays fallback, unchanged).
-enroll from a logged-in session (settings → enroll passkey); the
-login view offers passkey only when a credential exists server-side.
-rp id is `casuconsulto.click` (env `PASSKEY_RP_ID` overrides), so one
-credential works on hardchats + preview subdomains — preview itself
-is static-only (no api), so enrollment/login ceremonies run against
-prod api origins. credential public keys (jwk) + sign counts live in
-kv `bouncer:passkey:credentials`; challenges are kv-backed,
-single-use, 5-minute expiry. zero-dep verify in
-`api/bouncer/_passkey.js` (es256/ed25519/rs256, attestation `none`).
+one design for irc (dec 18, 2026 audit): ceremony + credential
+registry live in bownser only — `api.casuconsulto.click/bownser/
+auth/passkey/*`, rp_id `hardchats.casuconsulto.click` (narrowest
+binding; preview host cannot run ceremonies, passcode there),
+registry `passkeys.json` beside bownser's `users.json`. enroll from
+a logged-in session (settings → enroll passkey, gated by a session
+bearer from `/bownser-token`); the login view offers passkey only
+when a credential exists server-side. after a login assertion,
+bownser mints the same session-token family this api signs and
+`POST /api/bouncer/passkey/session` adopts it as the ui cookie
+(`api/bouncer/_passkey-session.js` — no verifier, no registry here).
+
+retired dec 18: the dec 17 kv-backed verifier in this repo
+(`_passkey.js`, rp `casuconsulto.click`, kv
+`bouncer:passkey:credentials`) — a credential for one rp cannot
+answer the other, and two registries would strand enrollments.
+it was preview-deployed only, never prod, nobody enrolled; the kv
+keys, if any ever landed, are inert with the routes gone.
 credential scope is hardchats login only — not grant signing
-(approve.casuconsulto.click keeps its own rp/keys). when the bownser
-daemon api grows the endpoints, the kv record shape ports as-is;
-that move needs a daemon restart, deliberately not done for this.
+(approve.casuconsulto.click keeps its own rp/keys).
 
 ## tests
 

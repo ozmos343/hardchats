@@ -13,8 +13,7 @@
 // at a local random token; handlers cannot tell the difference.
 // command set is exactly what the handlers use: GET SET GETDEL SADD
 // SREM SMEMBERS LRANGE RPUSH LTRIM LLEN LPOP LREM DEL SCAN (SET
-// honors EX/PX, lazily expired on read — passkey challenges rely on
-// both). store file
+// honors EX/PX, lazily expired on read). store file
 // format matches the dec 16 snapshot: {key: {type, value}} with
 // type string|set|list. writes are tmp+rename, debounced 250ms;
 // a crash loses at most the debounce window of rollback-transport
@@ -56,11 +55,7 @@ const ROUTES = {
   '/api/bouncer/push/subscribe': ['push-subscribe'],
   '/api/bouncer/push/unsubscribe': ['push-unsubscribe'],
   '/api/bouncer/bownser-token': ['bownser-token'],
-  '/api/bouncer/passkey/register-options': ['passkey-register-options'],
-  '/api/bouncer/passkey/register': ['passkey-register'],
-  '/api/bouncer/passkey/login-options': ['passkey-login-options'],
-  '/api/bouncer/passkey/login': ['passkey-login'],
-  '/api/bouncer/passkey/status': ['passkey-status'],
+  '/api/bouncer/passkey/session': ['passkey-session'],
 };
 
 // ---------------------------------------------------------------- kv shim

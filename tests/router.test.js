@@ -9,7 +9,7 @@ const path = require('node:path');
 
 const ROOT = path.join(__dirname, '..');
 const API_DIR = path.join(ROOT, 'api/bouncer');
-const ROUTES = [['ack', '/api/bouncer/ack'], ['archive', '/api/bouncer/archive'], ['bownser-token', '/api/bouncer/bownser-token'], ['auth', '/api/bouncer/auth'], ['ingest', '/api/bouncer/ingest'], ['messages', '/api/bouncer/messages'], ['outbox', '/api/bouncer/outbox'], ['prune', '/api/bouncer/prune'], ['send', '/api/bouncer/send'], ['status', '/api/bouncer/status'], ['upload-token', '/api/bouncer/upload-token'], ['push-config', '/api/bouncer/push/config'], ['push-subscribe', '/api/bouncer/push/subscribe'], ['push-unsubscribe', '/api/bouncer/push/unsubscribe'], ['passkey-register-options', '/api/bouncer/passkey/register-options'], ['passkey-register', '/api/bouncer/passkey/register'], ['passkey-login-options', '/api/bouncer/passkey/login-options'], ['passkey-login', '/api/bouncer/passkey/login'], ['passkey-status', '/api/bouncer/passkey/status']]; // [route, public url]
+const ROUTES = [['ack', '/api/bouncer/ack'], ['archive', '/api/bouncer/archive'], ['bownser-token', '/api/bouncer/bownser-token'], ['auth', '/api/bouncer/auth'], ['ingest', '/api/bouncer/ingest'], ['messages', '/api/bouncer/messages'], ['outbox', '/api/bouncer/outbox'], ['prune', '/api/bouncer/prune'], ['send', '/api/bouncer/send'], ['status', '/api/bouncer/status'], ['upload-token', '/api/bouncer/upload-token'], ['push-config', '/api/bouncer/push/config'], ['push-subscribe', '/api/bouncer/push/subscribe'], ['push-unsubscribe', '/api/bouncer/push/unsubscribe'], ['passkey-session', '/api/bouncer/passkey/session']]; // [route, public url]
 const router = require(path.join(API_DIR, 'router.js'));
 
 function mockRes() {

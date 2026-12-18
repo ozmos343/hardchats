@@ -3084,10 +3084,15 @@ logoutBtn.addEventListener('click', async () => {
 // ---------------------------------------------------------- passkey --
 // webauthn login alongside the passcode (oz, dec 17, 2026: passkey
 // everywhere a passcode is required, passcode stays fallback).
-// enroll from a logged-in session (settings), log in with the
-// passkey when one exists. rp id is casuconsulto.click server-side,
-// so one credential works on hardchats + preview subdomains; the
-// public key lives server-side (kv), challenges single-use there.
+// one design for irc (dec 18 audit): ceremony + credential registry
+// live in bownser only (api.casuconsulto.click/bownser/auth/passkey/*,
+// rp_id hardchats.casuconsulto.click — the narrowest binding; the
+// preview host cannot run ceremonies, passcode is the fallback
+// there). this client talks to bownser directly (its cors allowlist
+// covers this origin); after a login assertion bownser mints the
+// same session-token family this api signs, and /passkey/session
+// adopts it as the ui cookie. enroll/status are gated by a live
+// session bearer, fetched fresh from /bownser-token (ui-authed).
 // every failure here leaves the passcode path untouched.
 const passkeyLoginBtn = $('passkeyLoginBtn');
 const passkeyEnrollBtn = $('passkeyEnrollBtn');
@@ -3109,6 +3114,22 @@ function bufToB64url(buf) {
 function passkeySupported() {
   return Boolean(window.PublicKeyCredential && navigator.credentials);
 }
+async function bwPasskey(path, opts) {
+  const res = await fetch(bwApiBase + path, Object.assign({
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: '{}',
+  }, opts || {}));
+  let data = null;
+  try { data = await res.json(); } catch { /* non-json body */ }
+  return { res, data };
+}
+async function freshBwToken() {
+  const { res, data } = await api('/bownser-token');
+  if (!res.ok || !data || !data.token) throw new Error('no session token');
+  if (data.apiBase) bwApiBase = data.apiBase;
+  return data.token;
+}
 async function refreshPasskeyUi() {
   if (!passkeySupported()) {
     if (passkeyStatus) passkeyStatus.textContent = 'passkey: not supported in this browser';
@@ -3116,15 +3137,25 @@ async function refreshPasskeyUi() {
     return;
   }
   // login button shows only when a credential exists server-side;
-  // login-options is unauthenticated and says available:false when
-  // none enrolled (and mints no challenge then).
+  // bownser options is unauthenticated and lists allow_credentials
+  // (empty = nobody enrolled yet).
   try {
-    const { data } = await api('/passkey/login-options', { method: 'POST' });
-    if (passkeyLoginBtn) passkeyLoginBtn.hidden = !(data && data.available);
+    const { data } = await bwPasskey('/auth/passkey/options');
+    const enrolled = Boolean(data && data.ok &&
+      Array.isArray(data.allow_credentials) && data.allow_credentials.length);
+    if (passkeyLoginBtn) passkeyLoginBtn.hidden = !enrolled;
+    if (data && data.rp_id && location.hostname !== data.rp_id &&
+        passkeyStatus && !authed) {
+      passkeyStatus.textContent = 'passkey: prod host only (passcode here)';
+    }
   } catch { if (passkeyLoginBtn) passkeyLoginBtn.hidden = true; }
   if (authed && passkeyStatus) {
     try {
-      const { data } = await api('/passkey/status');
+      const token = await freshBwToken();
+      const { data } = await bwPasskey('/auth/passkey/status', {
+        method: 'GET', body: undefined,
+        headers: { Authorization: 'Bearer ' + token },
+      });
       passkeyStatus.textContent = data && data.ok
         ? 'passkey: ' + data.count + ' enrolled'
         : 'passkey: status unavailable';
@@ -3135,32 +3166,44 @@ if (passkeyLoginBtn) passkeyLoginBtn.addEventListener('click', async () => {
   loginError.hidden = true;
   passkeyLoginBtn.disabled = true;
   try {
-    const { data } = await api('/passkey/login-options', { method: 'POST' });
-    if (!data || !data.available) throw new Error('no passkey enrolled');
-    const pk = data.publicKey;
-    pk.challenge = b64urlToBuf(pk.challenge);
-    pk.allowCredentials = (pk.allowCredentials || []).map((c) => ({
-      type: 'public-key', id: b64urlToBuf(c.id),
-    }));
-    const cred = await navigator.credentials.get({ publicKey: pk });
+    const { data } = await bwPasskey('/auth/passkey/options');
+    if (!data || !data.ok || !data.allow_credentials.length) {
+      throw new Error('no passkey enrolled');
+    }
+    const cred = await navigator.credentials.get({
+      publicKey: {
+        challenge: b64urlToBuf(data.challenge),
+        rpId: data.rp_id,
+        allowCredentials: data.allow_credentials.map((c) => ({
+          type: 'public-key', id: b64urlToBuf(c.id),
+        })),
+        timeout: data.timeout,
+        userVerification: data.user_verification || 'required',
+      },
+    });
     if (!cred) throw new Error('no credential returned');
-    const { res, data: out } = await api('/passkey/login', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+    const { res, data: out } = await bwPasskey('/auth/passkey', {
       body: JSON.stringify({
-        challenge_id: data.challenge_id,
-        credential: {
-          id: bufToB64url(cred.rawId),
-          response: {
-            authenticatorData: bufToB64url(cred.response.authenticatorData),
-            clientDataJSON: bufToB64url(cred.response.clientDataJSON),
-            signature: bufToB64url(cred.response.signature),
-          },
-        },
+        credential_id: bufToB64url(cred.rawId),
+        client_data_json: bufToB64url(cred.response.clientDataJSON),
+        authenticator_data: bufToB64url(cred.response.authenticatorData),
+        signature: bufToB64url(cred.response.signature),
       }),
     });
-    if (res.ok && out && out.ok) { current = null; bootstrap(); return; }
-    throw new Error('passkey login refused');
+    if (!res.ok || !out || !out.ok || !out.token) {
+      throw new Error('passkey login refused');
+    }
+    // adopt the bownser session as the ui cookie, then boot as usual
+    const adopted = await api('/passkey/session', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token: out.token }),
+    });
+    if (!adopted.res.ok || !adopted.data || !adopted.data.ok) {
+      throw new Error('session adoption refused');
+    }
+    current = null;
+    bootstrap();
   } catch {
     loginError.textContent = 'passkey login failed — passcode still works.';
     loginError.hidden = false;
@@ -3171,33 +3214,46 @@ if (passkeyLoginBtn) passkeyLoginBtn.addEventListener('click', async () => {
 if (passkeyEnrollBtn) passkeyEnrollBtn.addEventListener('click', async () => {
   passkeyEnrollBtn.disabled = true;
   try {
-    const { res, data } = await api('/passkey/register-options', { method: 'POST' });
+    const token = await freshBwToken();
+    const auth = { Authorization: 'Bearer ' + token,
+      'Content-Type': 'application/json' };
+    const { res, data } = await bwPasskey('/auth/passkey/enroll/options',
+      { headers: auth });
     if (!res.ok || !data || !data.ok) throw new Error('options refused');
-    const pk = data.publicKey;
-    pk.challenge = b64urlToBuf(pk.challenge);
-    pk.user.id = b64urlToBuf(pk.user.id);
-    pk.excludeCredentials = (pk.excludeCredentials || []).map((c) => ({
-      type: 'public-key', id: b64urlToBuf(c.id),
-    }));
     if (passkeyStatus) passkeyStatus.textContent = 'passkey: approve on your device…';
-    const cred = await navigator.credentials.create({ publicKey: pk });
-    if (!cred) throw new Error('no credential returned');
-    const { res: res2, data: out } = await api('/passkey/register', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        challenge_id: data.challenge_id,
-        credential: {
-          id: bufToB64url(cred.rawId),
-          response: {
-            attestationObject: bufToB64url(cred.response.attestationObject),
-            clientDataJSON: bufToB64url(cred.response.clientDataJSON),
-          },
+    const sel = data.authenticator_selection || {};
+    const cred = await navigator.credentials.create({
+      publicKey: {
+        challenge: b64urlToBuf(data.challenge),
+        rp: data.rp,
+        user: {
+          id: b64urlToBuf(data.user.id),
+          name: data.user.name,
+          displayName: data.user.display_name,
         },
+        pubKeyCredParams: data.pub_key_cred_params,
+        timeout: data.timeout,
+        attestation: data.attestation || 'none',
+        excludeCredentials: (data.exclude_credentials || []).map((c) => ({
+          type: 'public-key', id: b64urlToBuf(c.id),
+        })),
+        authenticatorSelection: {
+          residentKey: sel.resident_key || 'preferred',
+          userVerification: sel.user_verification || 'required',
+        },
+      },
+    });
+    if (!cred) throw new Error('no credential returned');
+    const { res: res2, data: out } = await bwPasskey('/auth/passkey/enroll', {
+      headers: auth,
+      body: JSON.stringify({
+        credential_id: bufToB64url(cred.rawId),
+        attestation_object: bufToB64url(cred.response.attestationObject),
+        client_data_json: bufToB64url(cred.response.clientDataJSON),
       }),
     });
-    if (!res2.ok || !out || !out.ok) throw new Error('register refused');
-    if (passkeyStatus) passkeyStatus.textContent = 'passkey: ' + out.count + ' enrolled';
+    if (!res2.ok || !out || !out.ok) throw new Error('enroll refused');
+    if (passkeyStatus) passkeyStatus.textContent = 'passkey: enrolled';
     refreshPasskeyUi();
   } catch {
     if (passkeyStatus) passkeyStatus.textContent = 'passkey: enrollment failed — passcode unchanged';
