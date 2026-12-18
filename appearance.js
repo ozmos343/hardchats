@@ -3,7 +3,7 @@
 // the picker itself is the shared component from
 // themes.casuconsulto.click (selector.js, loaded deferred just
 // before this file; contract: CONTRACT.md in ozmos343/themes). it
-// owns theme/palette/font state, preview/apply/cancel, and the
+// owns theme/palette/font state, select-persists-immediately, and the
 // casu-theme cookie that remembers the pick across the whole site.
 // this file owns: mounting it in the settings panel, transcribing
 // the pre-adoption hardchats* localStorage keys into the cookie
@@ -76,7 +76,7 @@
   // pre-adoption picks live in hardchatsTheme / hardchatsFont /
   // hardchatsPalette (+ legacy hardchatsScheme, terminal only). on
   // first load with no casu-theme cookie, transcribe them into the
-  // cookie — the contract's one sanctioned write besides Apply,
+  // cookie — the contract's one sanctioned write besides a pick,
   // carrying the user's existing pick, not inventing one. after
   // that the cookie is the only theme state; the old keys are never
   // written again. a legacy font that differs from the theme's
@@ -137,9 +137,9 @@
   }
 
   // ---- hub living background ---------------------------------------
-  // the component previews/applies/cancels by setting data-theme on
+  // the component applies picks by setting data-theme on
   // <html>; watch it rather than hooking every path, so preview,
-  // apply, cancel and boot all gate the living background the same
+  // pick and boot both gate the living background the same
   // way. entering hub loads the hub scripts once (hub-bg.js);
   // leaving adds body.bg-off, the system's own off-switch.
   function syncHub() {
